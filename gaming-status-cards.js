@@ -954,6 +954,7 @@ class GamingStatusCard extends HTMLElement {
         "roblox": { icon: "gaming-status:roblox", color: "51, 95, 255" },
         "rockstar": { icon: "gaming-status:rockstar", color: "252, 175, 23", fg: "black" },
         "lutris": { icon: "gaming-status:lutris", color: "255, 153, 0", fg: "black" },
+        "retroarch": { icon: "gaming-status:retroarch", color: "45, 45, 45" },
         "minecraft": { icon: "mdi:minecraft", color: "91, 135, 49" }
       };
       // An Agent session's active_platform is its launcher label (lowercased
@@ -969,6 +970,7 @@ class GamingStatusCard extends HTMLElement {
         "roblox": "roblox",
         "rockstar games": "rockstar",
         "lutris": "lutris",
+        "retroarch": "retroarch",
         "minecraft": "minecraft",
       };
       const GSA_LAUNCHER_KEYS = Object.values(GSA_LAUNCHER_BADGES);
