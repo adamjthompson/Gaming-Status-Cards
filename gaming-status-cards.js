@@ -449,24 +449,77 @@ function gamingStatusEntityHash(hass, entityIds) {
   return entityIds.map(id => `${id}:${hass.states[id]?.last_updated}`).join(",");
 }
 
+// On touch screens a tap opens a tooltip through the browser's synthesized
+// mouseenter, but the matching mouseleave only arrives once another
+// *clickable* element is tapped. Inside a Home Assistant dashboard nearly
+// everything is clickable so that happens naturally; on a plain page (the
+// integration's public page) tapping blank space or scrolling never fires
+// it, and the tooltip stuck on screen. So the tooltip a touch opened is
+// tracked here and closed on scroll or on a touch outside its element.
+// Mouse input is left alone: it already gets a real mouseleave.
+const gamingStatusTouchTip = { el: null, tooltipEl: null, touch: false };
+let gamingStatusTouchTipWired = false;
+function gamingStatusHideTouchTip() {
+  const t = gamingStatusTouchTip;
+  if (t.tooltipEl) t.tooltipEl.style.display = "none";
+  t.el = null;
+  t.tooltipEl = null;
+}
+function gamingStatusWireTouchTipDismiss() {
+  if (gamingStatusTouchTipWired) return;
+  gamingStatusTouchTipWired = true;
+  const opts = { capture: true, passive: true };
+  document.addEventListener("pointerdown", (ev) => {
+    const t = gamingStatusTouchTip;
+    t.touch = ev.pointerType !== "mouse";
+    // composedPath() reaches into the cards' open shadow roots.
+    if (t.touch && t.el && !ev.composedPath().includes(t.el)) gamingStatusHideTouchTip();
+  }, opts);
+  window.addEventListener("scroll", () => {
+    if (gamingStatusTouchTip.touch && gamingStatusTouchTip.el) gamingStatusHideTouchTip();
+  }, opts);
+}
+
+// Shared body of the two tooltip helpers below; `fill(el)` puts that
+// element's content into the tooltip.
+function gamingStatusWireFloatingTooltip(contentEl, tooltipEl, selector, fill) {
+  if (!tooltipEl) return;
+  gamingStatusWireTouchTipDismiss();
+  contentEl.querySelectorAll(selector).forEach(el => {
+    const show = () => {
+      fill(el);
+      tooltipEl.style.display = "block";
+      if (gamingStatusTouchTip.touch) {
+        gamingStatusTouchTip.el = el;
+        gamingStatusTouchTip.tooltipEl = tooltipEl;
+      }
+    };
+    el.addEventListener("mouseenter", show);
+    el.addEventListener("mousemove", (ev) => {
+      // A touch dismissal above leaves the browser thinking the "mouse" is
+      // still over this element, so tapping it again sends no new
+      // mouseenter -- only a mousemove. Reopen from that.
+      if (gamingStatusTouchTip.touch && tooltipEl.style.display === "none") show();
+      tooltipEl.style.left = `${ev.clientX + 14}px`;
+      tooltipEl.style.top = `${ev.clientY - 38}px`;
+    });
+    el.addEventListener("mouseleave", () => {
+      tooltipEl.style.display = "none";
+      if (gamingStatusTouchTip.el === el) {
+        gamingStatusTouchTip.el = null;
+        gamingStatusTouchTip.tooltipEl = null;
+      }
+    });
+  });
+}
+
 // Wires a floating tooltip to every element matching `selector` inside
 // contentEl. `formatText(rect)` returns the tooltip's text for that
 // element; cursor-following position math is identical across every chart
 // card, so only the text formatting varies per caller.
 function gamingStatusWireTooltip(contentEl, tooltipEl, selector, formatText) {
-  if (!tooltipEl) return;
-  contentEl.querySelectorAll(selector).forEach(rect => {
-    rect.addEventListener("mouseenter", () => {
-      tooltipEl.textContent = formatText(rect);
-      tooltipEl.style.display = "block";
-    });
-    rect.addEventListener("mousemove", (ev) => {
-      tooltipEl.style.left = `${ev.clientX + 14}px`;
-      tooltipEl.style.top = `${ev.clientY - 38}px`;
-    });
-    rect.addEventListener("mouseleave", () => {
-      tooltipEl.style.display = "none";
-    });
+  gamingStatusWireFloatingTooltip(contentEl, tooltipEl, selector, (el) => {
+    tooltipEl.textContent = formatText(el);
   });
 }
 
@@ -477,19 +530,8 @@ function gamingStatusWireTooltip(contentEl, tooltipEl, selector, formatText) {
 // options param to it) since every existing caller is single-line/nowrap and
 // has no reason to change.
 function gamingStatusWireHtmlTooltip(contentEl, tooltipEl, selector, formatHTML) {
-  if (!tooltipEl) return;
-  contentEl.querySelectorAll(selector).forEach(el => {
-    el.addEventListener("mouseenter", () => {
-      tooltipEl.innerHTML = formatHTML(el);
-      tooltipEl.style.display = "block";
-    });
-    el.addEventListener("mousemove", (ev) => {
-      tooltipEl.style.left = `${ev.clientX + 14}px`;
-      tooltipEl.style.top = `${ev.clientY - 38}px`;
-    });
-    el.addEventListener("mouseleave", () => {
-      tooltipEl.style.display = "none";
-    });
+  gamingStatusWireFloatingTooltip(contentEl, tooltipEl, selector, (el) => {
+    tooltipEl.innerHTML = formatHTML(el);
   });
 }
 
