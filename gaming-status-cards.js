@@ -158,13 +158,15 @@ function gamingStatusTodayKey(hass) {
   return `${t.y}-${String(t.m).padStart(2, "0")}-${String(t.d).padStart(2, "0")}`;
 }
 
-// Buckets a session's platform string into the three groups the Platforms card
-// charts. Anything that isn't Xbox or PlayStation (Steam, Playnite, Discord,
-// GSA, bare PC, …) rolls up into PC, matching the integration's own split.
+// Buckets a session's platform string into the groups the Platforms card
+// charts. Anything that isn't Xbox, PlayStation or Nintendo (Steam, Playnite,
+// Discord, GSA, bare PC, …) rolls up into PC, matching the integration's own
+// split (its platform_split groups).
 function gamingStatusPlatformBucket(platform) {
   const p = String(platform || "").toLowerCase();
   if (p.includes("xbox")) return "Xbox";
   if (p.includes("playstation") || p.includes("ps4") || p.includes("ps5")) return "PlayStation";
+  if (p.includes("nintendo")) return "Nintendo";
   return "PC";
 }
 
@@ -189,7 +191,7 @@ const GAMING_STATUS_DEFAULT_ENTITIES_PATTERN = "_master";
 // Only words at the END are stripped: matching them anywhere also cut them
 // out of the middle of a name ("Joe Steamer" -> "Joeer", "Al Masterson" ->
 // "Alson"), and Game Management sends this name to the history services.
-const GAMING_STATUS_NAME_SUFFIX_RE = /(?:\s+(?:Gaming Status Agent|Gaming Status|Master|GSA|Chart|Steam|Xbox|PlayStation|PC|Custom|Discord|Playnite))+\s*$/i;
+const GAMING_STATUS_NAME_SUFFIX_RE = /(?:\s+(?:Gaming Status Agent|Gaming Status|Master|GSA|Chart|Steam|Xbox|PlayStation|Nintendo|PC|Custom|Discord|Playnite))+\s*$/i;
 function gamingStatusCleanPlayerName(rawName) {
   return String(rawName).replace(GAMING_STATUS_NAME_SUFFIX_RE, "").trim();
 }
@@ -581,6 +583,7 @@ const GAMING_STATUS_PLATFORM_TINTS = {
   steam: "2, 173, 239",
   xbox: "11, 124, 16",
   playstation: "0, 48, 135",
+  nintendo: "230, 0, 18",
   playnite: "255, 88, 51",
   gsa: "100, 50, 100",
   custom: "100, 50, 100",
@@ -622,6 +625,7 @@ const GAMING_STATUS_GAMERTAG_ATTR_BY_PLATFORM = {
   steam: "steam_gamertag",
   xbox: "xbox_gamertag",
   playstation: "psn_gamertag",
+  nintendo: "nintendo_gamertag",
   discord: "discord_gamertag",
   gsa: "gsa_gamertag",
   epic: "epic_gamertag",
@@ -633,6 +637,7 @@ const GAMING_STATUS_PLATFORM_LABELS = {
   steam: "Steam",
   xbox: "Xbox",
   playstation: "PlayStation",
+  nintendo: "Nintendo",
   playnite: "Playnite",
   gsa: "GSA",
   custom: "Custom",
@@ -839,7 +844,7 @@ class GamingStatusCard extends HTMLElement {
     if (!this.config) return;
 
     let targetSuffix = GAMING_STATUS_DEFAULT_ENTITIES_PATTERN;
-    if (["steam", "xbox", "playstation", "pc", "gsa", "custom", "discord", "playnite"].includes(this.config.mode)) {
+    if (["steam", "xbox", "playstation", "nintendo", "pc", "gsa", "custom", "discord", "playnite"].includes(this.config.mode)) {
       targetSuffix = `_${this.config.mode}`;
     }
 
@@ -970,7 +975,7 @@ class GamingStatusCard extends HTMLElement {
     });
 
     return filtered.map((entity) => {
-      const isPlatformMode = ["steam", "xbox", "playstation", "pc", "gsa", "custom", "discord", "playnite"].includes(this.config.mode);
+      const isPlatformMode = ["steam", "xbox", "playstation", "nintendo", "pc", "gsa", "custom", "discord", "playnite"].includes(this.config.mode);
       
       // Look at the active_platform attribute FIRST.
       // If missing (because it's a direct platform sensor), scan the entity_id itself!
@@ -980,6 +985,7 @@ class GamingStatusCard extends HTMLElement {
         "steam": { icon: "mdi:steam", color: "2, 173, 239" },
         "xbox": { icon: "mdi:microsoft-xbox", color: "11, 124, 16" },
         "playstation": { icon: "mdi:sony-playstation", color: "0, 48, 135" },
+        "nintendo": { icon: "mdi:nintendo-switch", color: "230, 0, 18" },
         "playnite": { icon: "gaming-status:playnite", color: "255, 88, 51" },
         "gsa": { icon: "mdi:gamepad-square", color: "100, 50, 100" },
         "custom": { icon: "mdi:gamepad-square", color: "100, 50, 100" },
@@ -1277,6 +1283,7 @@ const GAMING_STATUS_MODE_OPTIONS = [
   { value: "steam", label: "Steam", platforms: ["steam"] },
   { value: "xbox", label: "Xbox", platforms: ["xbox"] },
   { value: "playstation", label: "PlayStation", platforms: ["playstation"] },
+  { value: "nintendo", label: "Nintendo", platforms: ["nintendo"] },
   { value: "pc", label: "PC (Steam, Discord, Playnite, GSA (Gaming Status Agent), & Custom)", platforms: ["steam", "discord", "playnite", "gsa", "custom"] },
   { value: "discord", label: "Discord", platforms: ["discord"] },
   { value: "playnite", label: "Playnite", platforms: ["playnite"] },
@@ -2613,9 +2620,14 @@ class GamingStatusDonutCard extends HTMLElement {
     const isPlatformPalette = this.config.color_palette === "platform" || !this.config.color_palette;
     const palette = isPlatformPalette ? null : gamingStatusResolvePalette(this.config);
 
+    // Nintendo takes the palette's 4th color, so Xbox/PlayStation/PC keep
+    // the colors they always had. A palette with only three colors (such as
+    // an older three-color Custom Colors list) would wrap Nintendo onto
+    // Xbox's color, so it keeps Nintendo red there instead.
     const platforms = [
       { name: "Xbox",        key: "Xbox",        color: palette ? palette[0 % palette.length] : "rgb(11, 124, 16)"  },
       { name: "PlayStation", key: "PlayStation", color: palette ? palette[1 % palette.length] : "rgb(0, 48, 135)"   },
+      { name: "Nintendo",    key: "Nintendo",    color: palette && palette.length > 3 ? palette[3] : "rgb(230, 0, 18)" },
       { name: "PC",          key: "PC",          color: palette ? palette[2 % palette.length] : "rgb(2, 173, 239)"  },
     ];
 
@@ -2651,8 +2663,11 @@ class GamingStatusDonutCard extends HTMLElement {
       }
     }
 
-    const grandTotal = platforms.reduce((s, p) => s + platformTotals[p.key], 0);
-    this._renderChart(platforms, platformTotals, grandTotal);
+    // Nintendo only appears once there's Nintendo time in the window, so the
+    // chart and legend of anyone not using Nintendo stay as they were.
+    const shown = platforms.filter(p => p.key !== "Nintendo" || platformTotals[p.key] > 0);
+    const grandTotal = shown.reduce((s, p) => s + platformTotals[p.key], 0);
+    this._renderChart(shown, platformTotals, grandTotal);
   }
 
   _renderChart(platforms, platformTotals, grandTotal) {
@@ -2811,7 +2826,7 @@ class GamingStatusDonutEditor extends HTMLElement {
         <div id="donut-custom-colors-wrap" style="display: ${this._config.color_palette === "custom" ? "block" : "none"}">
           <label>Custom Colors
             <input type="text" id="custom_colors" .configValue="custom_colors" value="${this._esc(this._config.custom_colors || "")}" placeholder="rgb(11,124,16), rgb(0,48,135), rgb(2,173,239)">
-            <span class="helper-text">Three colors, in order: Xbox, PlayStation, PC.</span>
+            <span class="helper-text">Colors in order: Xbox, PlayStation, PC, and optionally Nintendo. Without a fourth color, Nintendo uses Nintendo red.</span>
           </label>
         </div>
         <hr>
@@ -3420,6 +3435,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
       show_platform_steam: true,
       show_platform_xbox: true,
       show_platform_playstation: true,
+      show_platform_nintendo: true,
       show_platform_playnite: true,
       show_platform_gsa: true,
       show_platform_custom: true,
@@ -3466,6 +3482,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
       // Sessions fields
       max_sessions: config.max_sessions !== undefined ? Math.min(20, Math.max(1, parseInt(config.max_sessions) || 10)) : 10,
       session_sort: ["end_time", "player"].includes(config.session_sort) ? config.session_sort : "start_time",
+      show_platform_nintendo: config.show_platform_nintendo !== false,
       show_platform_playnite: config.show_platform_playnite !== false,
       show_platform_gsa: config.show_platform_gsa !== false,
       show_platform_custom: config.show_platform_custom !== false,
@@ -3556,7 +3573,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
       + "|" + this.config.show_header
       + "|" + [this.config.show_column_avatar, this.config.show_column_player, this.config.show_column_game, this.config.show_column_platform, this.config.show_column_duration, this.config.show_column_date, this.config.show_column_start, this.config.show_column_end, this.config.show_column_achievement, this.config.show_column_time].join(",")
       + "|" + [this.config.show_hover_player, this.config.show_hover_platform, this.config.show_hover_game, this.config.show_hover_achievement, this.config.show_hover_description, this.config.show_hover_datetime].join(",")
-      + "|" + [this.config.show_platform_steam, this.config.show_platform_xbox, this.config.show_platform_playstation, this.config.show_platform_playnite, this.config.show_platform_gsa, this.config.show_platform_custom, this.config.show_platform_discord].join(",")
+      + "|" + [this.config.show_platform_steam, this.config.show_platform_xbox, this.config.show_platform_playstation, this.config.show_platform_nintendo, this.config.show_platform_playnite, this.config.show_platform_gsa, this.config.show_platform_custom, this.config.show_platform_discord].join(",")
       + "|" + trackingEnabled
       + "|" + colorExtraction;
 
@@ -8612,7 +8629,7 @@ gamingStatusAddCustomCard({
   type: "gaming-status-donut-card",
   name: "Gaming Status - Platforms",
   preview: true,
-  description: "Aggregate platform split bar chart (Xbox / PlayStation / PC) across all players."
+  description: "Aggregate platform split bar chart (Xbox / PlayStation / Nintendo / PC) across all players."
 });
 
 gamingStatusAddCustomCard({
