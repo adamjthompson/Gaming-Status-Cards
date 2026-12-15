@@ -258,6 +258,48 @@ function gamingStatusMemoScan(hass, key, compute) {
   return cache.get(key);
 }
 
+// A player's whole game library, given their library_summary entity id. The
+// summary's own `games` list was every platform sensor's list joined
+// together, so newer integrations publish games only on the per-platform
+// sensors (sending the same list twice made every dashboard download it
+// twice); they're joined here instead. An older integration's summary list
+// is used only when the player has no platform sensors at all.
+const GAMING_STATUS_LIBRARY_PLATFORMS = ["steam", "xbox", "playstation", "epic", "ubisoft", "gog"];
+
+function gamingStatusLibraryPlatformIds(summaryEntityId) {
+  const base = summaryEntityId.replace(/_summary$/, "_");
+  return GAMING_STATUS_LIBRARY_PLATFORMS.map(p => base + p);
+}
+
+// Changes whenever the summary or any of the player's platform library
+// sensors changes -- a platform list can change (late artwork) without the
+// summary's totals moving.
+function gamingStatusLibraryFingerprint(hass, summaryEntityId) {
+  if (!summaryEntityId) return "none";
+  return [summaryEntityId, ...gamingStatusLibraryPlatformIds(summaryEntityId)]
+    .map(id => (hass.states[id] ? hass.states[id].last_updated : "-"))
+    .join(",");
+}
+
+// The joined list (shared by every card on the dashboard for this hass
+// update), or null when the summary sensor doesn't exist.
+function gamingStatusLibraryGames(hass, summaryEntityId) {
+  const summary = summaryEntityId ? hass.states[summaryEntityId] : null;
+  if (!summary) return null;
+  return gamingStatusMemoScan(hass, `library-games|${summaryEntityId}`, () => {
+    const games = [];
+    let found = false;
+    for (const id of gamingStatusLibraryPlatformIds(summaryEntityId)) {
+      const st = hass.states[id];
+      if (!st) continue;
+      found = true;
+      const list = st.attributes.games;
+      if (Array.isArray(list)) games.push(...list);
+    }
+    return found ? games : (summary.attributes.games || []);
+  });
+}
+
 // Every gaming_status player entity whose id ends with `suffix` (the "All
 // Tracked Players" set), in hass.states order -- plus the "anyone gaming"
 // hub entity when withHub is set (the player list and slideshow show it).
@@ -837,6 +879,7 @@ class GamingStatusCard extends HTMLElement {
       manual_entities: config.manual_entities || "",
     };
     this._lastHash = null;
+    this._lastDataHash = null;
   }
 
   set hass(hass) {
@@ -872,6 +915,12 @@ class GamingStatusCard extends HTMLElement {
     this._lastHash = currentHash;
 
     const processedData = this.processData(rawEntities);
+    // A player's last_updated changes with ANY attribute (play history,
+    // weekly hours, every 30 s during a session), but only these rows are
+    // drawn: skip rebuilding every row when none of them changed.
+    const dataHash = JSON.stringify(processedData);
+    if (this._lastDataHash === dataHash) return;
+    this._lastDataHash = dataHash;
     this.render(processedData);
   }
 
@@ -2069,6 +2118,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
       max_games: parseInt(config.max_games) || 6,
     };
     this._lastHash = null;
+    this._lastDataHash = null;
   }
 
   set hass(hass) {
@@ -2155,7 +2205,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
         .slice(0, this.config.max_games)
         .map(([name, totalHours]) => ({ name, totalHours }));
 
-      this._renderChart(dailyData, groups);
+      this._renderIfChanged(dailyData, groups);
     } else {
       const weeklyAttr = isCal ? "total_weekly_hours" : "rolling_weekly_hours";
       const playerMap = {};
@@ -2190,8 +2240,19 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
       });
       const groups = players.map(p => ({ name: p.name, gamertag: p.gamertag, totalHours: p.weeklyHours }));
 
-      this._renderChart(dailyData, groups);
+      this._renderIfChanged(dailyData, groups);
     }
+  }
+
+  // last_updated changes with ANY attribute of a tracked sensor (every 30 s
+  // while someone plays), so the hash in `set hass` lets plenty of updates
+  // through whose chart would come out identical. Compare the processed
+  // chart data and skip rebuilding the SVG when it hasn't changed.
+  _renderIfChanged(...args) {
+    const key = JSON.stringify(args);
+    if (this._lastDataHash === key && this._contentEl && this._contentEl.hasChildNodes()) return;
+    this._lastDataHash = key;
+    this._renderChart(...args);
   }
 
   // `groups` is [{name, totalHours}], player- or game-shaped depending on
@@ -2558,6 +2619,7 @@ class GamingStatusDonutCard extends HTMLElement {
       ...config,
     };
     this._lastHash = null;
+    this._lastDataHash = null;
   }
 
   set hass(hass) {
@@ -2667,7 +2729,18 @@ class GamingStatusDonutCard extends HTMLElement {
     // chart and legend of anyone not using Nintendo stay as they were.
     const shown = platforms.filter(p => p.key !== "Nintendo" || platformTotals[p.key] > 0);
     const grandTotal = shown.reduce((s, p) => s + platformTotals[p.key], 0);
-    this._renderChart(shown, platformTotals, grandTotal);
+    this._renderIfChanged(shown, platformTotals, grandTotal);
+  }
+
+  // last_updated changes with ANY attribute of a tracked sensor (every 30 s
+  // while someone plays), so the hash in `set hass` lets plenty of updates
+  // through whose chart would come out identical. Compare the processed
+  // chart data and skip rebuilding the donut when it hasn't changed.
+  _renderIfChanged(...args) {
+    const key = JSON.stringify(args);
+    if (this._lastDataHash === key && this._contentEl && this._contentEl.hasChildNodes()) return;
+    this._lastDataHash = key;
+    this._renderChart(...args);
   }
 
   _renderChart(platforms, platformTotals, grandTotal) {
@@ -6141,7 +6214,6 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
     if (!this.config) return;
 
     const targetEntityId = this._resolveTargetEntityId(hass);
-    const stateObj = targetEntityId ? hass.states[targetEntityId] : null;
 
     // Cheap pre-check before ever touching the (potentially large) games
     // array below -- last_updated changes whenever this entity's state OR
@@ -6149,8 +6221,7 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
     // unrelated entity elsewhere in Home Assistant triggered this hass()
     // call) without doing a full per-game filter+map+join every single time.
     const cheapFingerprint = [
-      targetEntityId,
-      stateObj ? stateObj.last_updated : "none",
+      gamingStatusLibraryFingerprint(hass, targetEntityId),
       this.config.filter,
       this.config.max_games,
       this.config.display_mode,
@@ -6171,7 +6242,7 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
     if (this._lastCheapFingerprint === cheapFingerprint) return;
     this._lastCheapFingerprint = cheapFingerprint;
 
-    const games = stateObj ? (stateObj.attributes.games || []) : null;
+    const games = gamingStatusLibraryGames(hass, targetEntityId);
     // Hash exactly what render() will show (title, platform, console,
     // percent, art), so late-arriving artwork or a console change re-renders
     // too -- not just a percent or title change.
@@ -6918,12 +6989,10 @@ class GamingStatusStatsCard extends HTMLElement {
     if (!this.config) return;
 
     const targetEntityId = this._resolveTargetEntityId(hass);
-    const stateObj = targetEntityId ? hass.states[targetEntityId] : null;
-    const games = stateObj ? (stateObj.attributes.games || []) : null;
+    const games = gamingStatusLibraryGames(hass, targetEntityId);
 
     const hash = [
-      targetEntityId,
-      stateObj ? stateObj.last_updated : "",
+      gamingStatusLibraryFingerprint(hass, targetEntityId),
       GAMING_STATUS_STAT_KEYS.map(key => this.config[`show_stat_${key}`]).join(","),
       [this.config.show_platform_steam, this.config.show_platform_xbox, this.config.show_platform_playstation].join(","),
     ].join("|");
@@ -7268,7 +7337,6 @@ class GamingStatusLibraryCard extends HTMLElement {
     if (!this.config) return;
 
     const targetEntityId = this._resolveTargetEntityId(hass);
-    const stateObj = targetEntityId ? hass.states[targetEntityId] : null;
 
     // Cheap pre-check before ever touching the (potentially large) games
     // array below -- last_updated changes whenever this entity's state OR
@@ -7276,8 +7344,7 @@ class GamingStatusLibraryCard extends HTMLElement {
     // unrelated entity elsewhere in Home Assistant triggered this hass()
     // call) without doing a full per-game filter+map+join every single time.
     const cheapFingerprint = [
-      targetEntityId,
-      stateObj ? stateObj.last_updated : "none",
+      gamingStatusLibraryFingerprint(hass, targetEntityId),
       this.config.show_platform_steam,
       this.config.show_platform_xbox,
       this.config.show_platform_playstation,
@@ -7297,7 +7364,7 @@ class GamingStatusLibraryCard extends HTMLElement {
     if (this._lastCheapFingerprint === cheapFingerprint) return;
     this._lastCheapFingerprint = cheapFingerprint;
 
-    const games = stateObj ? (stateObj.attributes.games || []) : null;
+    const games = gamingStatusLibraryGames(hass, targetEntityId);
     // Hash exactly what render() is given (each platform's filtered,
     // sorted games with their art, console and counts), so late-arriving
     // artwork or a count change re-renders too -- not just title/percent.
@@ -7530,8 +7597,7 @@ class GamingStatusLibraryCard extends HTMLElement {
     // show either shape depending on which platform you're viewing.
     const isPS = this._activePlatform === "playstation";
 
-    this._bodyEl.innerHTML = `<div class="lb-list">` +
-      games.map(g => {
+    const rowHtml = g => {
         const art = this._artFor(g);
         // Hero art scales to the row's full width at its own natural aspect
         // ratio (no fixed height/object-fit) rather than being boxed into a
@@ -7586,8 +7652,27 @@ class GamingStatusLibraryCard extends HTMLElement {
             ${imgHtml}
             <div class="lb-data">${lines.join("")}</div>
           </div>`;
-      }).join("") +
-      `</div>`;
+    };
+
+    // Rows are added a chunk at a time as the list is scrolled, instead of
+    // building one row (and image) per game up front: a library can have
+    // thousands of games, and only `scroll_after` rows are visible at once.
+    // The first chunk is several screens long, so scrolling stays smooth.
+    const chunk = Math.max(maxEntries * 3, 50);
+    let shown = Math.min(chunk, games.length);
+    this._bodyEl.innerHTML = `<div class="lb-list">${games.slice(0, shown).map(rowHtml).join("")}</div>`;
+    const listEl = this._bodyEl.querySelector(".lb-list");
+    if (shown < games.length) {
+      const onScroll = () => {
+        if (listEl.scrollTop + listEl.clientHeight < listEl.scrollHeight - 400) return;
+        const next = Math.min(shown + chunk, games.length);
+        listEl.insertAdjacentHTML("beforeend", games.slice(shown, next).map(rowHtml).join(""));
+        shown = next;
+        if (shown >= games.length) listEl.removeEventListener("scroll", onScroll);
+      };
+      // Replaced along with the list on the next render, so nothing leaks.
+      listEl.addEventListener("scroll", onScroll, { passive: true });
+    }
 
     // Cap the list to exactly `scroll_after` full rows before scrolling,
     // measured from the ACTUAL rendered row heights rather than a
@@ -7595,7 +7680,7 @@ class GamingStatusLibraryCard extends HTMLElement {
     // estimate (e.g. a wrapped/longer counts line), which previously cut
     // the last visible row off mid-image instead of showing it in full.
     if (games.length > maxEntries) {
-      this._capListHeight(this._bodyEl.querySelector(".lb-list"), maxEntries, 0, 0);
+      this._capListHeight(listEl, maxEntries, 0, 0);
     }
   }
 
@@ -7948,7 +8033,10 @@ class GamingStatusGamercardCard extends HTMLElement {
       libraryEntityId,
       libraryState ? libraryState.last_updated : "",
       realtimeEntityId,
-      realtimeState ? realtimeState.last_updated : "",
+      // Only recent_achievements is read from the real-time sensor, and its
+      // last_updated moves every 30 s during a session -- hash just the list
+      // so the whole card isn't rebuilt (and re-sorted) for nothing.
+      realtimeState ? JSON.stringify(realtimeState.attributes.recent_achievements || []) : "",
       masterState ? masterState.attributes.entity_picture : "",
       masterState ? masterState.attributes.friendly_name : "",
       masterState
