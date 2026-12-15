@@ -254,6 +254,8 @@ A configurable, two-column summary of a single player's completion/trophy/achiev
   * **GOG:** GOG Achievements and Total GOG Hours.
   * **Ubisoft:** Ubisoft Achievements.
 
+  **Show group headings** (off by default) adds a heading above each group (General, Xbox, PlayStation, Steam, Epic Games, GOG, Ubisoft). A group with no visible stats gets no heading.
+
   Each shows as "earned / total" where a total naturally exists (all except Games Tracked, Average Completion, Games Completed, and the hours). A platform's own stats are hidden when that platform is unchecked or the player has no games on it, so the card never shows "0 / 0" for a platform the player doesn't use. Total Achievements counts PlayStation trophies as achievements. A GOG game whose achievement page hasn't been read yet is left out of the achievement counts.
 
 ![Stats Card Screenshot](images/stats.png)
@@ -514,6 +516,7 @@ show_platform_playstation: true
 show_platform_epic: true
 show_platform_ubisoft: true
 show_platform_gog: true
+show_group_headings: false # Adds General / Xbox / PlayStation / Steam / Epic Games / GOG / Ubisoft headings above each group of stats
 show_stat_games_tracked: true # Uncheck any of these to hide that stat
 show_stat_avg_completion: true
 show_stat_total_achievements: true
