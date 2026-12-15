@@ -6913,14 +6913,42 @@ class GamingStatusNearCompletionEditor extends GamingStatusCompletionTrackerEdit
 // the editor's checkboxes and the card's own 2-column grid, so toggling one
 // on/off doesn't reshuffle the rest.
 const GAMING_STATUS_STAT_KEYS = [
-  "games_tracked", "avg_completion", "total_gamerscore", "total_trophies",
-  "platinum_trophies", "gold_trophies", "silver_trophies", "bronze_trophies",
+  "games_tracked", "avg_completion", "total_achievements", "games_completed",
+  "total_gamerscore", "xbox_achievements",
+  "total_trophies", "platinum_trophies", "gold_trophies", "silver_trophies", "bronze_trophies",
   "steam_achievements", "total_steam_hours",
+  "epic_achievements", "epic_xp",
+  "gog_achievements", "total_gog_hours",
+  "ubisoft_achievements",
 ];
+// The platform a stat belongs to. Its row is hidden when that platform is
+// unchecked on the card or the player has no games on it, so a card never
+// shows "0 / 0" for a platform the player doesn't use. Stats not listed here
+// cover every checked platform and always show.
+const GAMING_STATUS_STAT_PLATFORM = {
+  total_gamerscore: "xbox",
+  xbox_achievements: "xbox",
+  total_trophies: "playstation",
+  platinum_trophies: "playstation",
+  gold_trophies: "playstation",
+  silver_trophies: "playstation",
+  bronze_trophies: "playstation",
+  steam_achievements: "steam",
+  total_steam_hours: "steam",
+  epic_achievements: "epic",
+  epic_xp: "epic",
+  gog_achievements: "gog",
+  total_gog_hours: "gog",
+  ubisoft_achievements: "ubisoft",
+};
+const GAMING_STATUS_STAT_PLATFORMS = ["steam", "xbox", "playstation", "epic", "ubisoft", "gog"];
 const GAMING_STATUS_STAT_LABELS = {
   games_tracked: "Games Tracked",
   avg_completion: "Average Completion",
+  total_achievements: "Total Achievements",
+  games_completed: "Games Completed",
   total_gamerscore: "Total Gamerscore",
+  xbox_achievements: "Xbox Achievements",
   total_trophies: "Total Trophies",
   platinum_trophies: "Platinum Trophies",
   gold_trophies: "Gold Trophies",
@@ -6928,6 +6956,11 @@ const GAMING_STATUS_STAT_LABELS = {
   bronze_trophies: "Bronze Trophies",
   steam_achievements: "Steam Achievements",
   total_steam_hours: "Total Steam Hours",
+  epic_achievements: "Epic Achievements",
+  epic_xp: "Epic XP",
+  gog_achievements: "GOG Achievements",
+  total_gog_hours: "Total GOG Hours",
+  ubisoft_achievements: "Ubisoft Achievements",
 };
 
 class GamingStatusStatsCard extends HTMLElement {
@@ -6944,10 +6977,8 @@ class GamingStatusStatsCard extends HTMLElement {
     const config = {
       title: "",
       single_entity: "",
-      show_platform_steam: true,
-      show_platform_xbox: true,
-      show_platform_playstation: true,
     };
+    GAMING_STATUS_STAT_PLATFORMS.forEach(p => { config[`show_platform_${p}`] = true; });
     GAMING_STATUS_STAT_KEYS.forEach(key => { config[`show_stat_${key}`] = true; });
     return config;
   }
@@ -6958,10 +6989,10 @@ class GamingStatusStatsCard extends HTMLElement {
       mode: "single", // see GamingStatusPlaystationTrophiesCard.setConfig for why
       title: config.title || "",
       single_entity: config.single_entity || "",
-      show_platform_steam: config.show_platform_steam !== false,
-      show_platform_xbox: config.show_platform_xbox !== false,
-      show_platform_playstation: config.show_platform_playstation !== false,
     };
+    GAMING_STATUS_STAT_PLATFORMS.forEach(p => {
+      this.config[`show_platform_${p}`] = config[`show_platform_${p}`] !== false;
+    });
     GAMING_STATUS_STAT_KEYS.forEach(key => {
       this.config[`show_stat_${key}`] = config[`show_stat_${key}`] !== false;
     });
@@ -6994,7 +7025,7 @@ class GamingStatusStatsCard extends HTMLElement {
     const hash = [
       gamingStatusLibraryFingerprint(hass, targetEntityId),
       GAMING_STATUS_STAT_KEYS.map(key => this.config[`show_stat_${key}`]).join(","),
-      [this.config.show_platform_steam, this.config.show_platform_xbox, this.config.show_platform_playstation].join(","),
+      GAMING_STATUS_STAT_PLATFORMS.map(p => this.config[`show_platform_${p}`]).join(","),
     ].join("|");
 
     if (this._lastHash === hash) return;
@@ -7009,11 +7040,25 @@ class GamingStatusStatsCard extends HTMLElement {
   // checkboxes (unchecking Steam here must remove Steam's contribution).
   computeStats(games) {
     const filtered = games.filter(g => this.config[`show_platform_${(g.platform || "").toLowerCase()}`] !== false);
-    const xboxGames = filtered.filter(g => g.platform === "xbox");
-    const psGames = filtered.filter(g => g.platform === "playstation");
-    const steamGames = filtered.filter(g => g.platform === "steam");
+    const onPlatform = p => filtered.filter(g => g.platform === p);
+    const xboxGames = onPlatform("xbox");
+    const psGames = onPlatform("playstation");
+    const steamGames = onPlatform("steam");
+    const epicGames = onPlatform("epic");
+    const gogGames = onPlatform("gog");
+    const ubisoftGames = onPlatform("ubisoft");
 
     const sum = (arr, key) => arr.reduce((s, g) => s + (g[key] || 0), 0);
+    // A GOG game whose achievement page hasn't been read yet has null
+    // counts: it's left out of both sides rather than counted as 0 / 0.
+    const counted = arr => arr.filter(g => g.achievements_earned != null && g.achievements_total != null);
+    const achievements = arr => `${sum(counted(arr), "achievements_earned")} / ${sum(counted(arr), "achievements_total")}`;
+    const hours = arr => `${Math.round(sum(arr, "playtime_hours") * 10) / 10}h`;
+    // Every achievement earned. A GOG game without counts yet goes by GOG's
+    // own percentage; a game with no achievements at all never counts.
+    const isComplete = g => (g.achievements_earned != null && g.achievements_total
+      ? g.achievements_earned >= g.achievements_total
+      : g.achievements_total == null && (g.percent || 0) >= 100);
     const sumTier = (arr, tier) => arr.reduce((s, g) => s + ((g.trophies_earned || {})[tier] || 0), 0);
     const sumTierTotal = (arr, tier) => arr.reduce((s, g) => s + ((g.trophies_total || {})[tier] || 0), 0);
 
@@ -7052,6 +7097,17 @@ class GamingStatusStatsCard extends HTMLElement {
       bronze_trophies: `${trophyEarned.bronze} / ${trophyTotal.bronze}`,
       steam_achievements: `${steamAchEarned} / ${steamAchTotal}`,
       total_steam_hours: `${Math.round(steamHours * 10) / 10}h`,
+      total_achievements: achievements(filtered),
+      games_completed: `${filtered.filter(isComplete).length}`,
+      xbox_achievements: achievements(xboxGames),
+      epic_achievements: achievements(epicGames),
+      epic_xp: `${sum(epicGames, "xp_earned")} / ${sum(epicGames, "xp_total")}`,
+      gog_achievements: achievements(gogGames),
+      total_gog_hours: hours(gogGames),
+      ubisoft_achievements: achievements(ubisoftGames),
+      // Platforms with at least one game among the checked ones; a stat tied
+      // to any other platform is hidden.
+      _platforms: new Set(filtered.map(g => g.platform)),
     };
   }
 
@@ -7086,9 +7142,10 @@ class GamingStatusStatsCard extends HTMLElement {
     }
 
     const escapeHTML = gamingStatusEscapeHTML;
-    const visibleKeys = GAMING_STATUS_STAT_KEYS.filter(key => this.config[`show_stat_${key}`] !== false);
+    const visibleKeys = GAMING_STATUS_STAT_KEYS.filter(key => this.config[`show_stat_${key}`] !== false
+      && (!GAMING_STATUS_STAT_PLATFORM[key] || stats._platforms.has(GAMING_STATUS_STAT_PLATFORM[key])));
     if (!visibleKeys.length) {
-      this._bodyEl.innerHTML = `<div class="st-empty">No stats selected.</div>`;
+      this._bodyEl.innerHTML = `<div class="st-empty">No stats to show for the selected platforms.</div>`;
       return;
     }
 
@@ -7131,8 +7188,11 @@ class GamingStatusStatsEditor extends HTMLElement {
     }
     const effectiveSingleEntity = gamingStatusEffectiveSingleEntity(this._config, playerEntities);
     const entityOptions = gamingStatusPlayerOptionsHTML(playerEntities, effectiveSingleEntity, (s) => this._esc(s));
-    const availablePlatforms = gamingStatusGetAvailablePlatforms(this._hass);
-    const statsPlatforms = ["steam", "xbox", "playstation"];
+    // A platform is offered when some player has its library sensor (Epic,
+    // Ubisoft and GOG have no status sensor, only a library).
+    const hasLibrary = (key) => !this._hass || Object.keys(this._hass.states).some(k =>
+      k.startsWith("sensor.gaming_status_") && k.endsWith(`_library_${key}`));
+    const platformLabel = (key) => GAMING_STATUS_LIBRARY_ONLY_LABELS[key] || gamingStatusPlatformEditorLabel(key);
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -7161,11 +7221,11 @@ class GamingStatusStatsEditor extends HTMLElement {
         <hr>
         <div>
           <div class="section-title">Platforms</div>
-          <div class="helper-text">Only include stats from the checked platforms.</div>
+          <div class="helper-text">Only include stats from the checked platforms. A platform's own stats (such as Total Gamerscore for Xbox) are hidden when it's unchecked or the player has no games on it.</div>
           <div class="checkbox-group">
-            ${statsPlatforms
-              .filter(key => !availablePlatforms || availablePlatforms.has(key))
-              .map(key => `<label><input type="checkbox" data-field="show_platform_${key}" ${this._config[`show_platform_${key}`] !== false ? "checked" : ""}> ${gamingStatusPlatformEditorLabel(key)}</label>`).join("")}
+            ${GAMING_STATUS_STAT_PLATFORMS
+              .filter(hasLibrary)
+              .map(key => `<label><input type="checkbox" data-field="show_platform_${key}" ${this._config[`show_platform_${key}`] !== false ? "checked" : ""}> ${platformLabel(key)}</label>`).join("")}
           </div>
         </div>
         <hr>
