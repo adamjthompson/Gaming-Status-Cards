@@ -153,9 +153,17 @@ function gamingStatusWindowStart(isCalendar, hass, now) {
 // Today's "YYYY-MM-DD" in Home Assistant's time zone. Part of the charts'
 // change hashes, so they move on to the new day at midnight even when no
 // tracked entity has changed since.
+// Several cards build this on every update; the date can only change at a
+// minute boundary, so it's worked out once per minute (and time zone).
+const GAMING_STATUS_TODAY_KEY_CACHE = { stamp: null, key: "" };
 function gamingStatusTodayKey(hass) {
+  const stamp = `${gamingStatusTimeZone(hass) || ""}|${Math.floor(Date.now() / 60000)}`;
+  if (GAMING_STATUS_TODAY_KEY_CACHE.stamp === stamp) return GAMING_STATUS_TODAY_KEY_CACHE.key;
   const t = gamingStatusToday(hass);
-  return `${t.y}-${String(t.m).padStart(2, "0")}-${String(t.d).padStart(2, "0")}`;
+  const key = `${t.y}-${String(t.m).padStart(2, "0")}-${String(t.d).padStart(2, "0")}`;
+  GAMING_STATUS_TODAY_KEY_CACHE.stamp = stamp;
+  GAMING_STATUS_TODAY_KEY_CACHE.key = key;
+  return key;
 }
 
 // Buckets a session's platform string into the groups the Platforms card
@@ -204,8 +212,12 @@ function gamingStatusEscapeHTML(str) {
 // base URL into locally-cached artwork. Loading that cross-origin from a LAN
 // dashboard can fail or hit a stale browser cache, leaving art black, so
 // rewrite it to the same-origin /local/ path the dashboard is served from.
+//
+// Also refuses addresses an image should never come from (see
+// gamingStatusIsSafeArtUrl), returning "" so nothing is requested.
 function gamingStatusArtUrl(url) {
   if (!url || typeof url !== "string") return url;
+  if (!gamingStatusIsSafeArtUrl(url)) return "";
   const idx = url.indexOf("/local/gaming_status_cache/");
   if (idx <= 0) return url;
   try {
@@ -214,6 +226,118 @@ function gamingStatusArtUrl(url) {
     return url;
   }
   return url.slice(idx);
+}
+
+// Artwork and avatar URLs come from entity data, some of it sent over MQTT by
+// other programs, and every dashboard viewer's browser requests them. Only
+// images are allowed (http/https, a path on this Home Assistant, or an inline
+// data:image), and an absolute address on the viewer's own network (a private
+// or loopback IP, localhost, a .local/.lan/.home/.internal or dotless name)
+// is refused unless it's this Home Assistant itself: otherwise a crafted
+// "artwork" URL could make every viewer's browser poke at their router or
+// other devices.
+const GAMING_STATUS_LAN_SUFFIXES = [".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa"];
+function gamingStatusIsLanHost(host) {
+  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return true;
+  if (h === "localhost" || h.endsWith(".localhost")) return true;
+  if (GAMING_STATUS_LAN_SUFFIXES.some(sfx => h.endsWith(sfx))) return true;
+  const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (h.includes(":")) {
+    return h === "::1" || h === "::" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("::ffff:");
+  }
+  return !h.includes(".");
+}
+function gamingStatusIsSafeArtUrl(url) {
+  const trimmed = url.trim();
+  if (/^data:image\//i.test(trimmed)) return true;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true;
+  let parsed;
+  try {
+    parsed = new URL(trimmed, location.href);
+  } catch (e) {
+    return false;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  if (parsed.origin === location.origin) return true;
+  return !gamingStatusIsLanHost(parsed.hostname);
+}
+
+// Hero art used as a blurred row or card background is drawn from a small
+// copy: SteamGridDB publishes an 850 px JPEG of every hero (/hero_thumb/),
+// and the integration saves <name>_hero_thumb.jpg next to each locally
+// cached hero. A 4K hero can be several MB, which a blurred background never
+// shows. The small copy is tried first; if it fails to load (an older
+// integration, or a hero cached before thumbnails existed) the background
+// switches to the original and that thumbnail isn't tried again.
+const GAMING_STATUS_THUMB_STATE = new Map(); // thumb URL -> true | false | Promise<boolean>
+function gamingStatusHeroThumbUrl(url) {
+  if (!url || typeof url !== "string") return null;
+  let m = url.match(/^(https:\/\/cdn2\.steamgriddb\.com\/)hero\/([0-9a-f]+)\.(?:png|jpe?g|webp)(?:\?.*)?$/i);
+  if (m) return `${m[1]}hero_thumb/${m[2]}.jpg`;
+  m = url.match(/^(.*\/local\/gaming_status_cache\/[^/?#]+_hero)\.(?:png|jpe?g|webp|gif)(\?.*)?$/i);
+  if (m) return `${m[1]}_thumb.jpg${m[2] || ""}`;
+  return null;
+}
+// The URL to draw a blurred background from right now.
+function gamingStatusBackgroundArt(url) {
+  const thumb = gamingStatusHeroThumbUrl(url);
+  if (!thumb || GAMING_STATUS_THUMB_STATE.get(thumb) === false) return url;
+  return thumb;
+}
+// Resolves true once the thumbnail has loaded, false if it can't.
+function gamingStatusProbeThumb(thumb) {
+  const known = GAMING_STATUS_THUMB_STATE.get(thumb);
+  if (known === true || known === false) return Promise.resolve(known);
+  if (known) return known;
+  const probe = new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => { GAMING_STATUS_THUMB_STATE.set(thumb, true); resolve(true); };
+    img.onerror = () => { GAMING_STATUS_THUMB_STATE.set(thumb, false); resolve(false); };
+    img.src = gamingStatusArtUrl(thumb);
+  });
+  GAMING_STATUS_THUMB_STATE.set(thumb, probe);
+  return probe;
+}
+// Sets a CSS property (background-image or a custom property) to a
+// background drawn from `url`, falling back to the original image if its
+// small copy is missing. `extra` is appended after the url() (more layers).
+function gamingStatusSetBackground(el, prop, url, extra = "") {
+  const shown = gamingStatusBackgroundArt(url);
+  const value = gamingStatusCssUrl(shown) + extra;
+  el.style.setProperty(prop, value);
+  if (shown === url) return;
+  gamingStatusProbeThumb(shown).then(ok => {
+    if (!ok && el.style.getPropertyValue(prop) === value) {
+      el.style.setProperty(prop, gamingStatusCssUrl(url) + extra);
+    }
+  });
+}
+// For backgrounds written into HTML strings: the value to put in the style
+// attribute now, plus data attributes that gamingStatusWatchBackgrounds()
+// uses to switch to the original if the small copy fails. Both are already
+// HTML-escaped.
+function gamingStatusBackgroundHTML(prop, url, extra = "") {
+  const esc = gamingStatusEscapeHTML;
+  const shown = gamingStatusBackgroundArt(url);
+  const value = esc(gamingStatusCssUrl(shown) + extra);
+  if (shown === url) return { value, attrs: "" };
+  return {
+    value,
+    attrs: ` data-gs-bg-prop="${esc(prop)}" data-gs-bg-thumb="${esc(shown)}" data-gs-bg-full="${esc(gamingStatusCssUrl(url) + extra)}"`,
+  };
+}
+function gamingStatusWatchBackgrounds(root) {
+  root.querySelectorAll("[data-gs-bg-thumb]").forEach(el => {
+    gamingStatusProbeThumb(el.dataset.gsBgThumb).then(ok => {
+      if (!ok && el.isConnected) el.style.setProperty(el.dataset.gsBgProp, el.dataset.gsBgFull);
+    });
+  });
 }
 
 // A CSS `url("...")` value for an image URL from entity data (artwork,
@@ -230,7 +354,9 @@ function gamingStatusArtUrl(url) {
 // &quot;, which the HTML parser turns back into ").
 function gamingStatusCssUrl(url) {
   if (!url || typeof url !== "string") return "none";
-  const escaped = gamingStatusArtUrl(url).replace(
+  const safe = gamingStatusArtUrl(url);
+  if (!safe) return "none";
+  const escaped = safe.replace(
     /[\\"'()\u0000-\u001f\u007f]/g,
     (c) => `\\${c.charCodeAt(0).toString(16)} `
   );
@@ -1265,11 +1391,14 @@ class GamingStatusCard extends HTMLElement {
         const safeState = escapeHTML(player.state);
         const safeSecondary = escapeHTML(player.secondary);
         
-        const bgLayer1 = player.cover ? escapeHTML(gamingStatusCssUrl(player.cover)) : 'none';
-        const bgLayer2 = player.picture && player.picture !== player.cover ? `, ${escapeHTML(gamingStatusCssUrl(player.picture))}` : '';
+        // The avatar layer sits under the game art, showing while it loads.
+        const avatarLayer = player.picture && player.picture !== player.cover ? `, ${gamingStatusCssUrl(player.picture)}` : '';
+        const bg = player.cover
+          ? gamingStatusBackgroundHTML("--bg-url", player.cover, avatarLayer)
+          : { value: escapeHTML(`none${avatarLayer}`), attrs: "" };
         
         return `
-        <div class="player-card ${statusClass}${readOnly ? " read-only" : ""}" style="--bg-url: ${bgLayer1}${bgLayer2}; --card-accent-color: ${player.accentColorCSS}; --card-gradient-color: ${player.gradientColorCSS}; --card-filter: ${player.filterCSS}; --platform-color: ${player.platformColorCSS}; --badge-fg: ${player.badgeFgCSS};" data-entity-id="${player.entity_id}">
+        <div class="player-card ${statusClass}${readOnly ? " read-only" : ""}" style="--bg-url: ${bg.value}; --card-accent-color: ${player.accentColorCSS}; --card-gradient-color: ${player.gradientColorCSS}; --card-filter: ${player.filterCSS}; --platform-color: ${player.platformColorCSS}; --badge-fg: ${player.badgeFgCSS};"${bg.attrs} data-entity-id="${player.entity_id}">
           <div class="content-wrapper">
             <div class="avatar-container">
               ${player.picture
@@ -1292,6 +1421,7 @@ class GamingStatusCard extends HTMLElement {
         </div>`;
       })
       .join("");
+    gamingStatusWatchBackgrounds(this.content);
 
     if (readOnly) return;
     this.shadowRoot.querySelectorAll(".player-card").forEach((row) => {
@@ -1545,26 +1675,23 @@ class GamingSlideshowCard extends HTMLElement {
       }
     }
 
+    // The Plex entities come from a scan of every entity in Home Assistant,
+    // shared by every slideshow on the dashboard for this update.
     if (this.config.plex_source === "tautulli") {
-      for (const entityId in hass.states) {
-        if (
-          entityId.startsWith("sensor.plex_session_") &&
-          entityId.includes("_tautulli")
-        ) {
-          if (!rawEntities.some((e) => e.entity_id === entityId)) {
-            rawEntities.push(hass.states[entityId]);
-          }
+      const ids = gamingStatusMemoScan(hass, "slideshow-plex-tautulli", () =>
+        Object.keys(hass.states).filter(id => id.startsWith("sensor.plex_session_") && id.includes("_tautulli")));
+      for (const entityId of ids) {
+        if (!rawEntities.some((e) => e.entity_id === entityId)) {
+          rawEntities.push(hass.states[entityId]);
         }
       }
     } else if (this.config.plex_source === "plex") {
-      for (const entityId in hass.states) {
-        if (entityId.startsWith("media_player.plex_")) {
-          const plexState = hass.states[entityId].state;
-          if (["playing", "paused"].includes(plexState)) {
-            if (!rawEntities.some((e) => e.entity_id === entityId)) {
-              rawEntities.push(hass.states[entityId]);
-            }
-          }
+      const ids = gamingStatusMemoScan(hass, "slideshow-plex-active", () =>
+        Object.keys(hass.states).filter(id => id.startsWith("media_player.plex_")
+          && ["playing", "paused"].includes(hass.states[id].state)));
+      for (const entityId of ids) {
+        if (!rawEntities.some((e) => e.entity_id === entityId)) {
+          rawEntities.push(hass.states[entityId]);
         }
       }
     }
@@ -4030,8 +4157,10 @@ class GamingStatusRecentActivityCard extends HTMLElement {
         return `<div class="${cls}" style="flex: ${c.flex};">${value}</div>`;
       }).join("");
 
-      return `<div class="ract-row ${hasBg ? "has-bg" : "no-bg"}" style="${hasBg ? `--ract-bg-url: ${escapeHTML(gamingStatusCssUrl(bgUrl))};${tintStyle}` : ""}">${cellsHTML}</div>`;
+      const bg = hasBg ? gamingStatusBackgroundHTML("--ract-bg-url", bgUrl) : null;
+      return `<div class="ract-row ${hasBg ? "has-bg" : "no-bg"}" style="${hasBg ? `--ract-bg-url: ${bg.value};${tintStyle}` : ""}"${bg ? bg.attrs : ""}>${cellsHTML}</div>`;
     }).join("");
+    gamingStatusWatchBackgrounds(this._bodyEl);
   }
 
   _renderAchievementsTable(rows, trackingEnabled) {
@@ -4119,8 +4248,10 @@ class GamingStatusRecentActivityCard extends HTMLElement {
         return `<div class="${cls}" style="flex: ${c.flex};"${extraAttrs}>${value}</div>`;
       }).join("");
 
-      return `<div class="ract-row ${hasBg ? "has-bg" : "no-bg"}" style="${hasBg ? `--ract-bg-url: ${escapeHTML(gamingStatusCssUrl(bgUrl))};${tintStyle}` : ""}">${cellsHTML}</div>`;
+      const bg = hasBg ? gamingStatusBackgroundHTML("--ract-bg-url", bgUrl) : null;
+      return `<div class="ract-row ${hasBg ? "has-bg" : "no-bg"}" style="${hasBg ? `--ract-bg-url: ${bg.value};${tintStyle}` : ""}"${bg ? bg.attrs : ""}>${cellsHTML}</div>`;
     }).join("");
+    gamingStatusWatchBackgrounds(this._bodyEl);
 
     if (hoverDescriptionEnabled) {
       gamingStatusWireHtmlTooltip(this._bodyEl, this._tooltipEl, ".ract-achievement-hover", (el) => {
@@ -5889,7 +6020,7 @@ class GamingStatusPlaystationTrophiesCard extends HTMLElement {
     // #pt-content in a separate absolutely-positioned layer so the filter
     // never blurs the actual trophy icons/text on top of it).
     if (activeGame && this.config.show_active_artwork && activeGame.game_hero_art) {
-      this._bgEl.style.backgroundImage = gamingStatusCssUrl(activeGame.game_hero_art);
+      gamingStatusSetBackground(this._bgEl, "background-image", activeGame.game_hero_art);
       this._bgEl.style.display = "block";
     } else {
       this._bgEl.style.display = "none";
@@ -5924,7 +6055,7 @@ class GamingStatusPlaystationTrophiesCard extends HTMLElement {
         // only if the image actually fails to load.
         const imageHtml = useIconsOnly
           ? ""
-          : `<img src="${t.url}" alt="" loading="lazy" onerror="this.style.display='none'; this.previousElementSibling.style.removeProperty('display');">`;
+          : `<img src="${t.url}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'; this.previousElementSibling.style.removeProperty('display');">`;
         return `
           <div class="pt-cell">
             <div class="pt-icon-wrap">
@@ -8339,7 +8470,7 @@ class GamingStatusGamercardCard extends HTMLElement {
     // (the first of selectedGames), not a blend of all shown rows.
     const heroArt = selectedGames.length ? (selectedGames[0].game_hero_art || selectedGames[0].game_cover_art || "") : "";
     if (heroArt) {
-      this._bgEl.style.backgroundImage = gamingStatusCssUrl(heroArt);
+      gamingStatusSetBackground(this._bgEl, "background-image", heroArt);
       this._bgEl.style.display = "block";
       this._contentEl.classList.add("has-bg");
     } else {
@@ -8470,7 +8601,7 @@ class GamingStatusGamercardCard extends HTMLElement {
         // as GamingStatusPlaystationTrophiesCard.render.
         const imageHtml = useIconsOnly
           ? ""
-          : `<img src="${t.url}" alt="" loading="lazy" onerror="this.style.display='none'; this.previousElementSibling.style.removeProperty('display');">`;
+          : `<img src="${t.url}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none'; this.previousElementSibling.style.removeProperty('display');">`;
         return `
           <div class="gc-tier-cell">
             <div class="gc-tier-icon-wrap">
