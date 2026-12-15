@@ -6942,6 +6942,21 @@ const GAMING_STATUS_STAT_PLATFORM = {
   ubisoft_achievements: "ubisoft",
 };
 const GAMING_STATUS_STAT_PLATFORMS = ["steam", "xbox", "playstation", "epic", "ubisoft", "gog"];
+// Heading for each group of stats, when the card's optional group headings
+// are on. Stats without a platform are "general". Groups appear in the order
+// their stats have in GAMING_STATUS_STAT_KEYS.
+const GAMING_STATUS_STAT_GROUP_LABELS = {
+  general: "General",
+  xbox: "Xbox",
+  playstation: "PlayStation",
+  steam: "Steam",
+  epic: "Epic Games",
+  gog: "GOG",
+  ubisoft: "Ubisoft",
+};
+function gamingStatusStatGroup(key) {
+  return GAMING_STATUS_STAT_PLATFORM[key] || "general";
+}
 const GAMING_STATUS_STAT_LABELS = {
   games_tracked: "Games Tracked",
   avg_completion: "Average Completion",
@@ -6977,6 +6992,7 @@ class GamingStatusStatsCard extends HTMLElement {
     const config = {
       title: "",
       single_entity: "",
+      show_group_headings: false,
     };
     GAMING_STATUS_STAT_PLATFORMS.forEach(p => { config[`show_platform_${p}`] = true; });
     GAMING_STATUS_STAT_KEYS.forEach(key => { config[`show_stat_${key}`] = true; });
@@ -6989,6 +7005,8 @@ class GamingStatusStatsCard extends HTMLElement {
       mode: "single", // see GamingStatusPlaystationTrophiesCard.setConfig for why
       title: config.title || "",
       single_entity: config.single_entity || "",
+      // Off by default, so existing cards keep their plain list.
+      show_group_headings: config.show_group_headings === true,
     };
     GAMING_STATUS_STAT_PLATFORMS.forEach(p => {
       this.config[`show_platform_${p}`] = config[`show_platform_${p}`] !== false;
@@ -7026,6 +7044,7 @@ class GamingStatusStatsCard extends HTMLElement {
       gamingStatusLibraryFingerprint(hass, targetEntityId),
       GAMING_STATUS_STAT_KEYS.map(key => this.config[`show_stat_${key}`]).join(","),
       GAMING_STATUS_STAT_PLATFORMS.map(p => this.config[`show_platform_${p}`]).join(","),
+      this.config.show_group_headings,
     ].join("|");
 
     if (this._lastHash === hash) return;
@@ -7121,6 +7140,8 @@ class GamingStatusStatsCard extends HTMLElement {
           .st-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
           .st-label { font-size: 14px; color: var(--primary-text-color); }
           .st-value { font-size: 15px; font-weight: 600; color: var(--primary-text-color); text-align: right; }
+          .st-heading { grid-column: 1 / -1; margin-top: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--divider-color); font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--secondary-text-color); }
+          .st-heading:first-child { margin-top: 0; }
           .st-empty { padding: 20px; color: var(--secondary-text-color); font-style: italic; }
         </style>
         <ha-card>
@@ -7149,10 +7170,20 @@ class GamingStatusStatsCard extends HTMLElement {
       return;
     }
 
+    // With group headings on, a heading goes above the first visible stat of
+    // each group; a group whose stats are all hidden gets no heading.
+    let group = null;
     this._bodyEl.innerHTML = `<div class="st-grid">` +
-      visibleKeys.map(key => `
+      visibleKeys.map(key => {
+        let heading = "";
+        if (this.config.show_group_headings && gamingStatusStatGroup(key) !== group) {
+          group = gamingStatusStatGroup(key);
+          heading = `<div class="st-heading">${escapeHTML(GAMING_STATUS_STAT_GROUP_LABELS[group])}</div>`;
+        }
+        return `${heading}
         <div class="st-label">${escapeHTML(GAMING_STATUS_STAT_LABELS[key])}</div>
-        <div class="st-value">${escapeHTML(stats[key])}</div>`).join("") +
+        <div class="st-value">${escapeHTML(stats[key])}</div>`;
+      }).join("") +
       `</div>`;
   }
 }
@@ -7232,7 +7263,12 @@ class GamingStatusStatsEditor extends HTMLElement {
         <div>
           <div class="section-title">Stats to Display</div>
           <div class="checkbox-group">
-            ${GAMING_STATUS_STAT_KEYS.map(key => `<label><input type="checkbox" data-field="show_stat_${key}" ${this._config[`show_stat_${key}`] !== false ? "checked" : ""}> ${GAMING_STATUS_STAT_LABELS[key]}</label>`).join("")}
+            <label><input type="checkbox" data-field="show_group_headings" ${this._config.show_group_headings === true ? "checked" : ""}> Show group headings (General, Xbox, PlayStation, ...)</label>
+            ${Object.keys(GAMING_STATUS_STAT_GROUP_LABELS).map(group => {
+              const keys = GAMING_STATUS_STAT_KEYS.filter(key => gamingStatusStatGroup(key) === group);
+              return `<div style="margin-top: 6px; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--secondary-text-color);">${GAMING_STATUS_STAT_GROUP_LABELS[group]}</div>` +
+                keys.map(key => `<label><input type="checkbox" data-field="show_stat_${key}" ${this._config[`show_stat_${key}`] !== false ? "checked" : ""}> ${GAMING_STATUS_STAT_LABELS[key]}</label>`).join("");
+            }).join("")}
           </div>
         </div>
       </div>
