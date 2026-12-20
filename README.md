@@ -594,4 +594,4 @@ show_gamertags: false # Append the player's real account name (gamertag) for the
 
 ## Security
 
-To report a security problem, see [SECURITY.md](SECURITY.md). Please don't open a public issue for it.
+To report a security problem, see [SECURITY.md](https://github.com/adamjthompson/Gaming-Status-Cards/blob/main/SECURITY.md). Please don't open a public issue for it.
