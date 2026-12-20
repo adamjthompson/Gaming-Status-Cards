@@ -589,3 +589,9 @@ show_gamertags: false # Append the player's real account name (gamertag) for the
 * `gaming-status-achievement-icons-card` → Recent Activity (`event_type: achievements`, `display_mode: icons`)
 * `gaming-status-completion-card` → Completion Tracker (`filter: complete`)
 * `gaming-status-near-completion-card` → Completion Tracker (`filter: near`, `display_mode: list`)
+
+---
+
+## Security
+
+To report a security problem, see [SECURITY.md](SECURITY.md). Please don't open a public issue for it.
