@@ -211,16 +211,17 @@ function gamingStatusSharedFrom(stateObj) {
   return typeof from === "string" ? from.trim() : "";
 }
 
-// A small mdi:account-group after a friend's player's name, in the
-// secondary text color and sized to the text, so it adds no height; hovering
+// A small mdi:account-multiple after a friend's player's name, in the
+// secondary text color and a little larger than the text, but still within
+// the line's height, so it adds none; hovering
 // it says whose player it is. With show_friend_names, the friend's name
 // follows it. "" for the household's own players.
 function gamingStatusFriendBadge(sharedFrom, showName) {
   if (!sharedFrom) return "";
   showName = showName === true || showName === "true";
   const safe = gamingStatusEscapeHTML(sharedFrom);
-  return `<ha-icon icon="mdi:account-group" title="Shared by ${safe}" aria-label="Shared by ${safe}"`
-    + ` style="--mdc-icon-size:0.95em;width:0.95em;height:0.95em;margin-left:0.3em;vertical-align:-0.08em;`
+  return `<ha-icon icon="mdi:account-multiple" title="Shared by ${safe}" aria-label="Shared by ${safe}"`
+    + ` style="--mdc-icon-size:1.2em;width:1.2em;height:1.2em;margin:-0.2em 0 -0.2em 0.3em;vertical-align:-0.22em;`
     + `color:var(--secondary-text-color);opacity:0.85;flex-shrink:0;"></ha-icon>`
     + (showName ? `<span style="margin-left:0.25em;color:var(--secondary-text-color);font-weight:normal;">${safe}</span>` : "");
 }
