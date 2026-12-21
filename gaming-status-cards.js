@@ -204,6 +204,33 @@ function gamingStatusCleanPlayerName(rawName) {
   return String(rawName).replace(GAMING_STATUS_NAME_SUFFIX_RE, "").trim();
 }
 
+// A friend's player (shared through Gaming Status Server) carries the
+// friend's name in `shared_from`; "" for the household's own players.
+function gamingStatusSharedFrom(stateObj) {
+  const from = stateObj && stateObj.attributes ? stateObj.attributes.shared_from : "";
+  return typeof from === "string" ? from.trim() : "";
+}
+
+// A small mdi:account-group after a friend's player's name, in the
+// secondary text color and sized to the text, so it adds no height; hovering
+// it says whose player it is. With show_friend_names, the friend's name
+// follows it. "" for the household's own players.
+function gamingStatusFriendBadge(sharedFrom, showName) {
+  if (!sharedFrom) return "";
+  showName = showName === true || showName === "true";
+  const safe = gamingStatusEscapeHTML(sharedFrom);
+  return `<ha-icon icon="mdi:account-group" title="Shared by ${safe}" aria-label="Shared by ${safe}"`
+    + ` style="--mdc-icon-size:0.95em;width:0.95em;height:0.95em;margin-left:0.3em;vertical-align:-0.08em;`
+    + `color:var(--secondary-text-color);opacity:0.85;flex-shrink:0;"></ha-icon>`
+    + (showName ? `<span style="margin-left:0.25em;color:var(--secondary-text-color);font-weight:normal;">${safe}</span>` : "");
+}
+
+// A friend's player's name where only text fits (chart legends, hover
+// text, pickers): "Sam (Alex)" with show_friend_names, otherwise "Sam".
+function gamingStatusFriendText(name, sharedFrom, showName) {
+  return sharedFrom && (showName === true || showName === "true") ? `${name} (${sharedFrom})` : name;
+}
+
 function gamingStatusEscapeHTML(str) {
   return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
@@ -457,7 +484,9 @@ function gamingStatusGetPlayerEntities(hass, targetSuffix) {
     .filter(k => k.endsWith(targetSuffix) && hass.states[k].attributes.secondary !== undefined)
     .map(k => ({
       id: k,
-      name: gamingStatusCleanPlayerName(hass.states[k].attributes.friendly_name || k),
+      name: gamingStatusFriendText(
+        gamingStatusCleanPlayerName(hass.states[k].attributes.friendly_name || k),
+        gamingStatusSharedFrom(hass.states[k]), true),
     }))
     .sort((a, b) => a.name.localeCompare(b.name))).slice();
 }
@@ -1273,6 +1302,7 @@ class GamingStatusCard extends HTMLElement {
       return {
         entity_id: entity.entity_id,
         name: friendlyName,
+        shared_from: gamingStatusSharedFrom(entity),
         gamertag: entity.attributes.gamertag || "",
         state: entity.state,
         secondary: entity.attributes.secondary || "",
@@ -1387,7 +1417,8 @@ class GamingStatusCard extends HTMLElement {
       .map((player) => {
         const statusClass = player.isOffline ? "offline" : "online";
         const safeName = escapeHTML(player.name)
-          + (this.config.show_gamertags && player.gamertag ? ` (${escapeHTML(player.gamertag)})` : "");
+          + (this.config.show_gamertags && player.gamertag ? ` (${escapeHTML(player.gamertag)})` : "")
+          + gamingStatusFriendBadge(player.shared_from, this.config.show_friend_names);
         const safeState = escapeHTML(player.state);
         const safeSecondary = escapeHTML(player.secondary);
         
@@ -1561,6 +1592,10 @@ class GamingStatusCardEditor extends HTMLElement {
           <label style="margin-top: 10px;"><input type="checkbox" data-field="show_gamertags" ${
             this._config.show_gamertags === true ? "checked" : ""
           }> Display Gamertags</label>
+          <label style="margin-top: 10px;"><input type="checkbox" data-field="show_friend_names" ${
+            this._config.show_friend_names === true ? "checked" : ""
+          }> Show Friends' Names</label>
+          <div class="helper-text">Friends' players (shared through Gaming Status Server) always show a small friends icon after their name. Turn this on to show the friend's name too.</div>
         </div><hr>
         <div>
           <div class="section-title">Maximum Visible Players</div>
@@ -2340,12 +2375,17 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
       for (const entityId of entityIds) {
         const stateObj = this._hass.states[entityId];
         if (!stateObj) continue;
-        const name = gamingStatusCleanPlayerName(stateObj.attributes.friendly_name || entityId);
+        const cleanName = gamingStatusCleanPlayerName(stateObj.attributes.friendly_name || entityId);
+        const sharedFrom = gamingStatusSharedFrom(stateObj);
+        // Keyed with the friend's name, so a friend's Sam and the
+        // household's Sam stay separate; labeled as show_friend_names says.
+        const name = gamingStatusFriendText(cleanName, sharedFrom, true);
+        const label = gamingStatusFriendText(cleanName, sharedFrom, this.config.show_friend_names);
         const gamertag = stateObj.attributes.gamertag || "";
         const playHistory = stateObj.attributes.play_history || {};
         const weeklyHours = parseFloat(stateObj.attributes[weeklyAttr]) || 0;
 
-        if (!playerMap[name]) playerMap[name] = { name, gamertag, weeklyHours, daily: {} };
+        if (!playerMap[name]) playerMap[name] = { name, label, gamertag, weeklyHours, daily: {} };
 
         for (const day of days) {
           const totalSecs = Object.values(playHistory[day] || {}).reduce((s, v) => s + (parseFloat(v) || 0), 0);
@@ -2365,7 +2405,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
         }
         return entry;
       });
-      const groups = players.map(p => ({ name: p.name, gamertag: p.gamertag, totalHours: p.weeklyHours }));
+      const groups = players.map(p => ({ name: p.name, label: p.label, gamertag: p.gamertag, totalHours: p.weeklyHours }));
 
       this._renderIfChanged(dailyData, groups);
     }
@@ -2424,7 +2464,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
     } else {
       const longestCh = groups.length > 0 ? Math.max(...groups.map(g => {
         const h = isPlayerMode && g.totalHours > 0 ? ` (${g.totalHours.toFixed(2)}h)` : "";
-        return (g.name + h).length;
+        return ((g.label || g.name) + h).length;
       })) : 10;
       const estItemW = Math.max(80, 17 + longestCh * 7);
       legendCols = Math.max(1, Math.min(groups.length, isPlayerMode ? 4 : 3, Math.floor(areaW / estItemW)));
@@ -2482,7 +2522,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
       if (isSingleGroup) {
         const g = groups[0];
         if (g.totalHours > 0) {
-          svg += `<text x="${(padL + areaW / 2).toFixed(1)}" y="${legY0 + 18}" text-anchor="middle" font-size="14" fill="var(--primary-text-color,#ddd)">${isPlayerMode && !omitPlayerName ? `${this._esc(g.name)}: ` : "Total: "}${g.totalHours.toFixed(2)}h</text>`;
+          svg += `<text x="${(padL + areaW / 2).toFixed(1)}" y="${legY0 + 18}" text-anchor="middle" font-size="14" fill="var(--primary-text-color,#ddd)">${isPlayerMode && !omitPlayerName ? `${this._esc(g.label || g.name)}: ` : "Total: "}${g.totalHours.toFixed(2)}h</text>`;
         }
       } else {
         const colW = areaW / legendCols;
@@ -2494,7 +2534,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
           svg += `<rect x="${lx}" y="${ly}" width="12" height="12" fill="${gamingStatusEscapeHTML(colorOf(i))}" rx="2" style="transition:opacity 0.2s ease" data-swatch-${dataKey}="${this._esc(g.name)}"/>`;
           const hoursStr = isPlayerMode && g.totalHours > 0 ? ` (${g.totalHours.toFixed(2)}h)` : "";
           const gamertagStr = isPlayerMode && this.config.show_gamertags && g.gamertag ? ` (${g.gamertag})` : "";
-          const fullLabel = g.name + gamertagStr + hoursStr;
+          const fullLabel = (g.label || g.name) + gamertagStr + hoursStr;
           const maxCh = Math.floor(colW / 7) - 2;
           const label = fullLabel.length > maxCh ? fullLabel.slice(0, maxCh - 1) + "…" : fullLabel;
           svg += `<text x="${lx + 17}" y="${ly + 11}" font-size="14" fill="var(--primary-text-color,#ddd)">${this._esc(label)}</text>`;
@@ -2651,11 +2691,19 @@ class GamingStatusWeeklyActivityEditor extends HTMLElement {
             <option value="false" ${this._config.show_gamertags !== true && this._config.show_gamertags !== "true" ? "selected" : ""}>Off</option>
             <option value="true" ${this._config.show_gamertags === true || this._config.show_gamertags === "true" ? "selected" : ""}>On</option>
           </select>
+        </div>
+        <div>
+          <div class="section-title">Show Friends' Names</div>
+          <div class="helper-text">Show the friend's name after a friend's player (shared through Gaming Status Server) in the legend, e.g. "Sam (Alex)".</div>
+          <select id="show_friend_names">
+            <option value="false" ${this._config.show_friend_names !== true && this._config.show_friend_names !== "true" ? "selected" : ""}>Off</option>
+            <option value="true" ${this._config.show_friend_names === true || this._config.show_friend_names === "true" ? "selected" : ""}>On</option>
+          </select>
         </div>` : ""}
       </div>`;
 
-    const BOOL_FIELDS_WACT = ["show_legend", "hide_empty", "show_gamertags"];
-    ["title", "stack_by", "window", "mode", "single_entity", "selected_entities", "max_games", "color_palette", "custom_colors", "show_legend", "hide_empty", "show_gamertags"].forEach(id => {
+    const BOOL_FIELDS_WACT = ["show_legend", "hide_empty", "show_gamertags", "show_friend_names"];
+    ["title", "stack_by", "window", "mode", "single_entity", "selected_entities", "max_games", "color_palette", "custom_colors", "show_legend", "hide_empty", "show_gamertags", "show_friend_names"].forEach(id => {
       const el = this.shadowRoot.getElementById(id);
       if (!el) return;
       el.addEventListener("change", ev => {
@@ -3351,6 +3399,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
         const stateObj = this._hass.states[entityId];
         const friendlyName = gamingStatusCleanPlayerName(stateObj.attributes.friendly_name || entityId);
         const gamertag = stateObj.attributes.gamertag || "";
+        const firstRow = finalData.length;
 
         if (this.config.metric === "hours") {
           const hours = parseFloat(stateObj.attributes[isCal ? "total_weekly_hours" : "rolling_weekly_hours"]) || 0;
@@ -3384,6 +3433,8 @@ class GamingStatusLeaderboardCard extends HTMLElement {
           const count = parseInt(stateObj.attributes.all_time_session_count) || 0;
           finalData.push({ name: friendlyName, gamertag, value: count, displayValue: `${count}` });
         }
+        const sharedFrom = gamingStatusSharedFrom(stateObj);
+        for (let i = firstRow; i < finalData.length; i++) finalData[i].sharedFrom = sharedFrom;
       }
     }
 
@@ -3404,7 +3455,8 @@ class GamingStatusLeaderboardCard extends HTMLElement {
     finalData.forEach((item, index) => {
       const color = activePalette[index % activePalette.length];
       const safeName = escapeHTML(item.name)
-        + (this.config.show_gamertags && item.gamertag ? ` (${escapeHTML(item.gamertag)})` : "");
+        + (this.config.show_gamertags && item.gamertag ? ` (${escapeHTML(item.gamertag)})` : "")
+        + gamingStatusFriendBadge(item.sharedFrom, this.config.show_friend_names);
       const safeDisplay = escapeHTML(item.displayValue);
 
       if (this.config.metric === "longest") {
@@ -3546,6 +3598,14 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
             <option value="true" ${this._config.show_gamertags === true || this._config.show_gamertags === "true" ? "selected" : ""}>On</option>
           </select>
           <span class="helper-text">Show each player's platform gamertag alongside their name.</span>
+        </label>
+
+        <label>Show Friends' Names
+          <select id="show_friend_names" .configValue="show_friend_names">
+            <option value="false" ${this._config.show_friend_names !== true && this._config.show_friend_names !== "true" ? "selected" : ""}>Off</option>
+            <option value="true" ${this._config.show_friend_names === true || this._config.show_friend_names === "true" ? "selected" : ""}>On</option>
+          </select>
+          <span class="helper-text">Friends' players (shared through Gaming Status Server) always show a small friends icon after their name. Turn this on to show the friend's name too.</span>
         </label>
 
         <hr>
@@ -3842,6 +3902,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
 
         rows.push({
           player: playerName,
+          shared_from: gamingStatusSharedFrom(stateObj),
           player_gamertag: rowGamertag,
           avatar: rowAvatar,
           game: s.game || "Unknown",
@@ -3904,6 +3965,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
 
         rows.push({
           player: playerName,
+          shared_from: gamingStatusSharedFrom(stateObj),
           player_gamertag: rowGamertag,
           avatar: rowAvatar,
           game: u.game || "Unknown",
@@ -4144,7 +4206,8 @@ class GamingStatusRecentActivityCard extends HTMLElement {
               : row.avatar
               ? `<img class="ract-player-avatar" src="${escapeHTML(gamingStatusArtUrl(row.avatar))}" alt="" loading="lazy">`
               : `<span class="ract-player-avatar ract-avatar-placeholder"><ha-icon icon="mdi:controller"></ha-icon></span>`) + escapeHTML(row.player)
-              + (this.config.show_gamertags && row.player_gamertag ? ` (${escapeHTML(row.player_gamertag)})` : "");
+              + (this.config.show_gamertags && row.player_gamertag ? ` (${escapeHTML(row.player_gamertag)})` : "")
+              + gamingStatusFriendBadge(row.shared_from, this.config.show_friend_names);
             cls += " primary";
             break;
           case "game": value = escapeHTML(row.game); cls += " primary"; break;
@@ -4230,7 +4293,8 @@ class GamingStatusRecentActivityCard extends HTMLElement {
               : row.avatar
               ? `<img class="ract-player-avatar" src="${escapeHTML(gamingStatusArtUrl(row.avatar))}" alt="" loading="lazy">`
               : `<span class="ract-player-avatar ract-avatar-placeholder"><ha-icon icon="mdi:controller"></ha-icon></span>`) + escapeHTML(row.player)
-              + (this.config.show_gamertags && row.player_gamertag ? ` (${escapeHTML(row.player_gamertag)})` : "");
+              + (this.config.show_gamertags && row.player_gamertag ? ` (${escapeHTML(row.player_gamertag)})` : "")
+              + gamingStatusFriendBadge(row.shared_from, this.config.show_friend_names);
             cls += " primary";
             break;
           case "game": value = escapeHTML(row.game); cls += " primary"; break;
@@ -4306,7 +4370,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
       const lines = [];
       if (this.config.show_hover_player && !isSinglePlayer) {
         lines.push(
-          escapeHTML(row.player)
+          escapeHTML(gamingStatusFriendText(row.player, row.shared_from, true))
           + (this.config.show_gamertags && row.player_gamertag ? ` (${escapeHTML(row.player_gamertag)})` : "")
         );
       }
@@ -4488,6 +4552,8 @@ class GamingStatusRecentActivityEditor extends HTMLElement {
         <div>
           <label><input type="checkbox" data-field="show_gamertags" ${this._config.show_gamertags === true ? "checked" : ""}> Display Gamertags</label>
           <div class="helper-text">Show each player's platform gamertag alongside their name, e.g. "Player1 (Gamertag)".</div>
+          <label style="margin-top: 10px;"><input type="checkbox" data-field="show_friend_names" ${this._config.show_friend_names === true ? "checked" : ""}> Show Friends' Names</label>
+          <div class="helper-text">Friends' players (shared through Gaming Status Server) always show a small friends icon after their name. Turn this on to show the friend's name too.</div>
         </div>` : ""}
         ${isIconMode ? `
         <hr>
@@ -8266,6 +8332,8 @@ class GamingStatusGamercardCard extends HTMLElement {
       realtimeState ? JSON.stringify(realtimeState.attributes.recent_achievements || []) : "",
       masterState ? masterState.attributes.entity_picture : "",
       masterState ? masterState.attributes.friendly_name : "",
+      gamingStatusSharedFrom(masterState),
+      this.config.show_friend_names,
       masterState
         ? (masterState.attributes.recent_sessions || [])
             .map((s) => s.start_time)
@@ -8538,7 +8606,7 @@ class GamingStatusGamercardCard extends HTMLElement {
           ${avatar
             ? `<img class="gc-avatar" src="${escapeHTML(gamingStatusArtUrl(avatar))}" alt="">`
             : `<div class="gc-avatar-placeholder"><ha-icon icon="mdi:controller" style="color: var(--secondary-text-color); --mdc-icon-size: 22px;"></ha-icon></div>`}
-          <div class="gc-player-name">${escapeHTML(playerName)}${this.config.show_gamertags && gamertag ? ` (${escapeHTML(gamertag)})` : ""}</div>
+          <div class="gc-player-name">${escapeHTML(playerName)}${this.config.show_gamertags && gamertag ? ` (${escapeHTML(gamertag)})` : ""}${gamingStatusFriendBadge(gamingStatusSharedFrom(masterState), this.config.show_friend_names)}</div>
         </div>
         ${statCells.length ? `<div class="gc-stats">${statCells.map(s => `<div class="gc-stat"><div class="gc-stat-value">${escapeHTML(s.value)}</div><div class="gc-stat-label">${escapeHTML(s.label)}</div></div>`).join("")}</div>` : ""}
       </div>`;
@@ -8753,6 +8821,8 @@ class GamingStatusGamercardEditor extends HTMLElement {
         <div>
           <label><input type="checkbox" data-field="show_gamertags" ${this._config.show_gamertags === true ? "checked" : ""}> Display Gamertag</label>
           <div class="helper-text">Show the player's platform gamertag alongside their name, e.g. "Player1 (Gamertag)".</div>
+          <label style="margin-top: 10px;"><input type="checkbox" data-field="show_friend_names" ${this._config.show_friend_names === true ? "checked" : ""}> Show Friend's Name</label>
+          <div class="helper-text">For a friend's player (shared through Gaming Status Server), show the friend's name after the friends icon.</div>
         </div>
         ${platform === "playstation" && showTrophyBreakdown ? `
         <hr>

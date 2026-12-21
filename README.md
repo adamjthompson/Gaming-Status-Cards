@@ -351,6 +351,7 @@ offline_image: game # Options: game, avatar
 max_visible_players: " " # Limit visible rows before scrollbar appears
 manual_entities: " " # Whitelist of comma-separated player names or entity IDs
 show_gamertags: false # Show each player's real account name (gamertag) for the displayed platform next to their name
+show_friend_names: false # A friend's player (shared through Gaming Status Server) always has a small friends icon after their name; true also shows the friend's name
 ```
 
 **Slideshow Card:**
@@ -382,6 +383,7 @@ custom_colors: " " # Comma-separated colors -- only used when color_palette is '
 show_legend: true # Set to false to hide the legend and give more space to the chart
 hide_empty: false # Set to true to exclude players with no hours in the selected window (stack_by: player only)
 show_gamertags: false # Append each player's real account name (gamertag) to their legend label (stack_by: player only)
+show_friend_names: false # Label a friend's player (shared through Gaming Status Server) as "Sam (Alex)" in the legend (stack_by: player only)
 ```
 
 **Platforms Card:**
@@ -411,6 +413,7 @@ max_players: 3 # Number of ranked rows to display
 color_palette: vivid # Options: vivid (default), material, muted, soft, custom
 custom_colors: " " # Comma-separated colors -- only used when color_palette is 'custom'
 show_gamertags: false # Append each player's real account name (gamertag) next to their name -- player-ranking metrics only
+show_friend_names: false # A friend's player (shared through Gaming Status Server) always has a small friends icon after their name; true also shows the friend's name
 ```
 
 **Recent Activity Card:**
@@ -458,6 +461,7 @@ show_column_end: true # Sessions/table only
 show_column_achievement: true # Achievements/table only
 show_column_time: true # Achievements/table only
 show_gamertags: false # Append each row's own platform-specific real account name (gamertag) next to the player's name, in both table and icon-grid modes
+show_friend_names: false # A friend's player (shared through Gaming Status Server) always has a small friends icon after their name; true also shows the friend's name
 ```
 
 **Game Management Card:**
@@ -579,6 +583,7 @@ exclude_zero_completion: false # Keep out of the recently-played rows any game w
 show_achievement_hover: true # Set to false to disable the achievement/trophy icon hover tooltip entirely
 show_achievement_description: true # Only used while show_achievement_hover is true. Only shown when the unlock has description text
 show_gamertags: false # Append the player's real account name (gamertag) for the selected platform next to their name
+show_friend_names: false # For a friend's player (shared through Gaming Status Server), show the friend's name after the friends icon
 ```
 
 **Legacy card types:** These older types are hidden from the card picker but still work, mapping onto the current cards with a fixed setting:
