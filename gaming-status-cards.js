@@ -212,8 +212,10 @@ function gamingStatusSharedFrom(stateObj) {
 }
 
 // A small mdi:account-multiple after a friend's player's name, in the
-// secondary text color and a little larger than the text, but still within
-// the line's height, so it adds none; hovering
+// secondary text color and a little larger than the text. Its margins make
+// it take up exactly one line (1lh), aligned to the line's top, so it sits
+// centered on the line and never moves the text or adds height (browsers
+// without the lh unit use the plain margin before it); hovering
 // it says whose player it is. With show_friend_names, the friend's name
 // follows it. "" for the household's own players.
 function gamingStatusFriendBadge(sharedFrom, showName) {
@@ -221,7 +223,8 @@ function gamingStatusFriendBadge(sharedFrom, showName) {
   showName = showName === true || showName === "true";
   const safe = gamingStatusEscapeHTML(sharedFrom);
   return `<ha-icon icon="mdi:account-multiple" title="Shared by ${safe}" aria-label="Shared by ${safe}"`
-    + ` style="--mdc-icon-size:1.2em;width:1.2em;height:1.2em;margin:-0.2em 0 -0.2em 0.3em;vertical-align:-0.22em;`
+    + ` style="--mdc-icon-size:1.2em;width:1.2em;height:1.2em;vertical-align:top;`
+    + `margin:0 0 0 0.3em;margin:calc((1lh - 1.2em) / 2) 0 calc((1lh - 1.2em) / 2) 0.3em;`
     + `color:var(--secondary-text-color);opacity:0.85;flex-shrink:0;"></ha-icon>`
     + (showName ? `<span style="margin-left:0.25em;color:var(--secondary-text-color);font-weight:normal;">${safe}</span>` : "");
 }
