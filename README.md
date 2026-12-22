@@ -13,23 +13,23 @@ This plugin includes twelve unique cards to visualize (and manage) your squad's 
 **Method 1: Marketplace (Recommended)**
 Installation is easiest via the Marketplace (Settings > Marketplace). 
 
-Simply click the button below (requires My Home Assistant configured) to open the download page directly, or search for "Gaming Status Cards" in Marketplace.
+Select the button below (requires My Home Assistant configured) to open the download page directly, or search for "Gaming Status Cards" in Marketplace.
 
 [![Open Repository](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=adamjthompson&repository=Gaming-Status-Cards&category=dashboard)
 
 **Method 2: Manual**
 1. Open Marketplace in your Home Assistant instance.
-2. Click the three dots in the top right corner and select **Custom repositories**.
+2. Select the three dots in the top right corner, then select **Custom repositories**.
 3. Paste the URL of this repository.
-4. Select **Dashboard** as the category and click **Add**.
-5. Click on the new **Gaming Status Cards** integration and hit **Download**.
+4. Select **Dashboard** as the category, then select **Add**.
+5. Select the new **Gaming Status Cards** integration, then select **Download**.
 6. When prompted, reload your browser cache.
 
 ---
 
 ## The Cards
 
-When you edit a dashboard and click **Add Card**, you will now see twelve new options at the bottom of your card picker.
+When you edit a dashboard and select **Add Card**, you will now see twelve new options at the bottom of your card picker.
 
 ### 1. Gaming Status - List
 A clean, native-feeling list of your tracked gamers. It dynamically tints the card backgrounds based on the active platform and gracefully handles offline states.
@@ -43,6 +43,7 @@ A clean, native-feeling list of your tracked gamers. It dynamically tints the ca
 * **Visibility:** Toggle the platform icon badges and text shadows to fit your dashboard theme.
 * **Maximum Visible Players:** Limit how many players will be shown at once before a scrollbar is displayed.
 * **Display Gamertags:** Show each player's real account name for the displayed platform (Steam persona name, Xbox gamertag, PSN online ID, Nintendo nickname, Discord display name, or GSA Profile Name — for an Epic, GOG, or Ubisoft game, that platform's library account name when Gaming Status has one) next to their player name. Off by default; has no effect for a platform with no gamertag concept (Playnite, Custom).
+* **Show Friends' Names:** Shows the friend's name after the friends icon on a friend's player. Off by default. See [Friends' Players](#friends-players).
 
 **Online Now**
 ![Currently Playing Card Screenshot](images/playing.png)
@@ -86,6 +87,7 @@ A native SVG stacked bar chart showing daily gaming hours over a rolling 7-day (
 * **Legend:** Toggle the legend below the chart on or off. Hiding it reclaims the legend area and gives the chart more vertical space. Defaults to on.
 * **Exclusions** *(Stack By: Player only)*: When enabled, players with no hours in the selected time window are excluded from both the chart and the legend. Useful for squads where not everyone plays every week. Defaults to off.
 * **Display Gamertags** *(Stack By: Player only)*: Appends each player's real account name (gamertag) to their label in the legend. Off by default.
+* **Show Friends' Names** *(Stack By: Player only)*: Labels a friend's player as "Sam (Alex)" in the legend. Off by default. See [Friends' Players](#friends-players).
 
 **Weekly Activity (Stack By: Player)**
 ![Weekly Hours Chart Screenshot](images/week-hours.png)
@@ -131,6 +133,7 @@ A dependency-free native CSS bar chart that ranks your squad across a variety of
 * **Color Palette:** **Vivid** (default), **Material**, **Muted**, **Soft**, or **Custom Colors**. Colors are assigned to rows in order and cycle if there are more than the palette's 10 colors.
 * **Custom Colors** *(Color Palette: Custom only)*: A comma-separated list of CSS colors (e.g., `#ffbe0b, rgb(251, 86, 7), blue`). Older configs that set `custom_colors` without a `color_palette` are treated as Custom automatically.
 * **Display Gamertags** *(player-ranking metrics only)*: Appends each player's real account name (gamertag) next to their name. Off by default; has no effect on the Top Games metrics, which rank games rather than players.
+* **Show Friends' Names:** Shows the friend's name after the friends icon on a friend's player. Off by default; has no effect on the Top Games metrics. See [Friends' Players](#friends-players).
 
 **Leaderboard Cards**
 ![Most Hours Screenshot](images/leaderboard-most-hours.png)
@@ -149,15 +152,16 @@ A configurable table (or icon grid) of recently completed play sessions or recen
 * **Card Title:** Optional title displayed above the card.
 * **Event Type:** **Sessions** (play sessions) or **Achievements/Trophies** (unlock history).
 * **Display Mode** *(Achievements only)*: **Table** (one row per unlock) or **Icon Grid** (a compact grid of icons with hover detail). Sessions is always a table.
-* **Platforms:** Sessions offers Steam, Xbox, PlayStation, Nintendo, Playnite, GSA (Gaming Status Agent), Custom, and Discord; Achievements offers only Steam, Xbox, and PlayStation — the three platforms that ever produce achievement/trophy data. Independently check/uncheck to only include selected platforms.
-* **Player Filter:** Show all tracked players, a single selected player, or a custom subset of players. In **Single Player** mode, the Player column/hover field is automatically hidden since it would be redundant.
+* **Platforms:** Sessions offers Steam, Xbox, PlayStation, Nintendo, Playnite, GSA (Gaming Status Agent), Custom, and Discord; Achievements offers only Steam, Xbox, and PlayStation — the three platforms that ever produce achievement/trophy data. Select only the platforms to include.
+* **Player Filter:** Show all tracked players, a single selected player, or a custom subset of players. In **Single Player** mode, the Player column/hover field is automatically hidden since it would be redundant. **Display Gamertags** and **Show Friends' Names** are hidden too.
 * **Display Gamertags:** Appends each row's own platform-specific real account name (gamertag) next to the player's name, in both table and icon-grid hover modes. Off by default; has no effect for a row from a platform with no gamertag concept (Playnite, Custom). Epic, GOG, and Ubisoft rows use the account name from that platform's library scan (Epic display name, GOG username, or the Ubisoft name set in Gaming Status Agent) when the row has none of its own. GSA sessions are shown under the launcher they came from (e.g. "Epic") and filtered by the GSA checkbox, except Steam and Xbox games from GSA's optional Steam/Xbox detection, which show and filter as Steam and Xbox. Custom sensor sessions show and filter as Custom.
-* **Number of Sessions/Achievements to Display** *(Table modes only)*: How many recent rows to show (default: 10, max: 20). If more than 10 would be shown, the list scrolls instead of growing taller. Type a value and click **Apply** to confirm it.
+* **Show Friends' Names:** In Table mode, shows the friend's name after the friends icon on a friend's player. Off by default. The Icon Grid hover always shows a friend's player as "Sam (Alex)", with or without this option, so two players with the same name can be told apart. See [Friends' Players](#friends-players).
+* **Number of Sessions/Achievements to Display** *(Table modes only)*: How many recent rows to show (default: 10, max: 20). If more than 10 would be shown, the list scrolls instead of growing taller. Type a value and select **Apply** to confirm it.
 * **Sort By** *(Sessions, All Tracked Players / Selected Players only)*: **Start Time** (default), **End Time**, or **Player Name**. Only reorders the sessions being shown -- the most recent sessions are always the ones selected.
 * **Achievements Per Game** *(Achievements only, both Table and Icon Grid)*: **All** (default) or a per-game cap (the editor offers 1–20 in Table mode and 1–30 in Icon Grid; YAML accepts up to 30 in either) on how many unlocks from the same game can appear before older ones for that game are excluded — the most recent per game are always kept. Prevents one recently-played game with a lot of unlocks from crowding out every other game, the same idea as the Gamercard's own fixed 4-per-game limit.
 * **Icons Per Row / Rows** *(Icon Grid only)*: How many icons appear per row (2–6) and how many rows to show (1–5). Total icons shown = Icons Per Row × Rows.
 * **Icon Background / Artwork Size** *(Icon Grid only)*: A backdrop behind each icon — **None (Transparent)**, **Black**, or **White** — since some platforms' icons have transparent backgrounds; and **Crop to Square** or **Show Full Image** for how each icon fills its cell.
-* **Hover Info** *(Icon Grid only)*: Independently toggle which fields appear when hovering an icon — Player, Platform, Game, Achievement, Description, and Date/Time. **Description** is nested under **Achievement** and only offered while it's checked, since a description on its own (with no achievement name shown) wouldn't say what it's describing; it's also only shown when the platform actually provided unlock text for that achievement/trophy — some entries (especially "secret" Steam achievements) have none.
+* **Hover Info** *(Icon Grid only)*: Independently toggle which fields appear when hovering an icon — Player, Platform, Game, Achievement, Description, and Date/Time. **Description** is nested under **Achievement** and only offered while it's selected, since a description on its own (with no achievement name shown) wouldn't say what it's describing; it's also only shown when the platform actually provided unlock text for that achievement/trophy — some entries (especially "secret" Steam achievements) have none.
 * **Background** *(Table modes only)*: Choose what renders (blurred) behind each row — **Game Artwork**, **Achievement Icon** *(Achievements only — the unlock's own icon/trophy image, falling back to the game's artwork then the player's avatar)*, **Player Avatar**, or **None**.
 * **Color Mode** *(Table modes only, hidden when Background is None)*: Sessions offers **Game Artwork (Dynamic)** (default; tints from that session's own recorded game color) or **Platform Native (Pre-Defined)** (fixed per-platform brand color); Achievements offers **Platform Native** (default), **None** (untinted), or **Game Artwork (Dynamic)** *(only offered when Game Color Extraction is enabled integration-wide, falling back to Platform Native if later disabled)*. Rows without a stored/extracted game color fall back to a neutral black gradient in Dynamic mode.
 * **Show Header Row** *(Table modes only)*: Toggle the column header row on or off.
@@ -184,10 +188,10 @@ Pick an **Action** first — **Add**, **Delete**, **Reassign**, or **Rename** �
 * **Action (on the card):** Choose what you're doing first — **Add**, **Delete**, **Reassign**, or **Rename** — before any of the fields below appear.
 * **Player / Platform (on the card):** Shown for every action. Platform defaults to **All Platforms** (acts across every platform this player has data on); pick a specific platform to scope the action to just that platform's history. **Add** requires a specific platform, since a new session must go to exactly one sensor.
 * **Game (on the card):** Shown for Delete/Reassign/Rename only — a dropdown of every game found in the selected player/platform's history, labeled with total recorded playtime. A game with achievements/trophies but no tracked playtime (discovered via the Full Game Library Scan rather than actually being played through this integration) is labeled with its unlock count instead, and is only offered under Rename — Delete excludes it, since it has no playtime/session history to purge and would simply reappear at its next scheduled scan anyway. Not shown for Add, which names a new game via free text instead.
-* **Rename:** Type a new name and click **Rename**. Only enabled once a game is selected and the new name is non-empty and different from the current name. Renames the game across every kind of stored history at once — sessions, daily/weekly/lifetime totals, and any recorded achievement/trophy unlocks — merging into an existing name's history if one already matches.
-* **Delete:** Click **Delete** to permanently remove all history for the selected game, after confirming in a "Completely remove *Game* from *Player*'s profile?" prompt (no quotes around the title, since it's a plain sentence, not a literal value to retype) — cannot be undone. If the selected game has any individually-listed sessions, a session picker and **Delete Session** button also appear above it, to remove just one session (correcting only its contribution to daily/weekly/lifetime totals) without touching any other session of the same game. *Only sessions still present in the platform's recent-session history can be targeted this way; once a session ages out into the archived daily totals, only the whole-game **Delete** remains available for it.*
-* **Reassign:** Pick a session from the picker, then choose a destination **player** and **platform** (the platform list is scoped to whatever that player actually has configured) and click **Reassign** to move the selected session to them instead (corrects totals on both ends). Useful when a session was tracked under the wrong person's profile, e.g. the wrong account signed into a shared Xbox/Steam app or console.
-* **Add:** Enter a game title and a start/end time (a live duration preview appears once both are set) and click **Add Session** to manually backfill history that was never tracked — e.g. play that happened while the integration was offline, or a title that wasn't detected.
+* **Rename:** Type a new name and select **Rename**. Only enabled once a game is selected and the new name is non-empty and different from the current name. Renames the game across every kind of stored history at once — sessions, daily/weekly/lifetime totals, and any recorded achievement/trophy unlocks — merging into an existing name's history if one already matches.
+* **Delete:** Select **Delete** to permanently remove all history for the selected game, after confirming in a "Completely remove *Game* from *Player*'s profile?" prompt (no quotes around the title, since it's a plain sentence, not a literal value to retype) — cannot be undone. If the selected game has any individually-listed sessions, a session picker and **Delete Session** button also appear above it, to remove just one session (correcting only its contribution to daily/weekly/lifetime totals) without touching any other session of the same game. *Only sessions still present in the platform's recent-session history can be targeted this way; once a session ages out into the archived daily totals, only the whole-game **Delete** remains available for it.*
+* **Reassign:** Pick a session from the picker, then choose a destination **player** and **platform** (the platform list is scoped to whatever that player actually has configured) and select **Reassign** to move the selected session to them instead (corrects totals on both ends). Useful when a session was tracked under the wrong person's profile, e.g. the wrong account signed into a shared Xbox/Steam app or console.
+* **Add:** Enter a game title and a start/end time (a live duration preview appears once both are set) and select **Add Session** to manually backfill history that was never tracked — e.g. play that happened while the integration was offline, or a title that wasn't detected.
 
 ![Game Management Card Screenshot](images/management.png)
 
@@ -203,9 +207,9 @@ A single player's lifetime Bronze/Silver/Gold/Platinum trophy totals, shown as f
 * **Background:** A backdrop behind the row of four columns — **None (Transparent)**, **Black**, or **White**.
 * **Show Tier Labels:** Toggle the "Bronze"/"Silver"/"Gold"/"Platinum" text under each icon.
 * **Show Total Available:** Toggle the "of Y" total-possible line under each earned count.
-* **Show Active Game Trophies:** When checked, shows trophy counts for whatever PlayStation game this player is *currently* playing instead of their full library totals. Falls back to the full-library totals whenever no PlayStation game is currently active, or the active game hasn't been resolved by a library scan yet. Unchecked by default.
-* **Show Game Title** *(only shown when Show Active Game Trophies is checked)*: Adds a centered line below the trophies naming the active game — its specific console too, if known (e.g. "Ratchet & Clank (PS3)"). Checked by default.
-* **Show Active Game Artwork** *(only shown when Show Active Game Trophies is checked)*: Displays the active game's hero art as a blurred, slightly darkened background behind the whole card. Unchecked by default.
+* **Show Active Game Trophies:** When selected, shows trophy counts for whatever PlayStation game this player is *currently* playing instead of their full library totals. Falls back to the full-library totals whenever no PlayStation game is currently active, or the active game hasn't been resolved by a library scan yet. Off by default.
+* **Show Game Title** *(only shown when Show Active Game Trophies is selected)*: Adds a centered line below the trophies naming the active game — its specific console too, if known (e.g. "Ratchet & Clank (PS3)"). On by default.
+* **Show Active Game Artwork** *(only shown when Show Active Game Trophies is selected)*: Displays the active game's hero art as a blurred, slightly darkened background behind the whole card. Off by default.
 * **Trophy Images:** **Official Trophy Images** (default — tries PSN's own official trophy image per tier, falling back to a `mdi:trophy` icon tinted to approximate that tier's real-world color if the image fails to load) or **Icons Only** (always use the tinted icon, never attempt to load an image).
 
 ![PlayStation Trophies Card Screenshot](images/trophies.png)
@@ -220,10 +224,10 @@ A single player's 100%-complete or near-complete games, shown as a slideshow, a 
 * **Card Title:** Optional title displayed above the card.
 * **Player:** A single player dropdown.
 * **Filter:** **100% Complete** (100% of achievements/trophies earned) or **Near Completion** (highest percentage first, excluding anything already at 100%).
-* **Platforms:** Independently check/uncheck Steam, Xbox, and PlayStation to only include matching games from selected platforms.
-* **Exclude PlayStation Games Without Platinum Trophies** *(Filter: 100% Complete only, shown when PlayStation is checked above):* Some PlayStation titles (e.g. Journey) have no platinum trophy at all, so 100% completion is achievable without earning one. Check this to only show 100%-complete PlayStation games that actually have a platinum trophy. Unchecked by default.
+* **Platforms:** Select Steam, Xbox, PlayStation, or any mix of them. Only games from the selected platforms are included.
+* **Exclude PlayStation Games Without Platinum Trophies** *(Filter: 100% Complete only, shown when PlayStation is selected above):* Some PlayStation titles (e.g. Journey) have no platinum trophy at all, so 100% completion is achievable without earning one. Select this to only show 100%-complete PlayStation games that actually have a platinum trophy. Off by default.
 * **Exclude Games Inactive For** *(Filter: Near Completion only):* **Never (Show All)** (default) or 1–12 months. Based on each game's last recorded activity: Xbox uses its last-played timestamp, while PlayStation and Steam use their last-achievement/trophy-earned timestamp instead (neither API exposes a separate "last played" signal). *(Note: for PlayStation and Steam specifically, this means a game you're actively stuck on without earning anything new could still get excluded.)* A game with no recorded activity at all is never excluded.
-* **Max Games to Display:** How many games to show at most (1–50). Click **Apply** to confirm the value.
+* **Max Games to Display:** How many games to show at most (1–50). Select **Apply** to confirm the value.
 * **Display Mode:** **Grid** (a responsive grid of artwork), **Slideshow** (one game crossfading into the next, using the same CSS-animated crossfade as the Slideshow card), or **Ranked List** *(Filter: Near Completion only — Ranked List isn't offered under 100% Complete, since sorting by percentage is meaningless when everything shown is already at 100%)*.
 * **Artwork** *(Grid/Slideshow only):* Which image to show per game — **Cover/Grid (Vertical Portrait)** (default), **Hero (Horizontal Landscape)**, **Logo (Transparent Title)**, or **Icon (Small Square)**. Falls back to Cover, then Hero, if the selected type wasn't captured for a given game. **Logo and Icon aren't offered when Display Mode is Slideshow** — their transparent backgrounds can look broken crossfading over whatever's behind them — the field resets to Cover if you switch a saved Logo/Icon config to Slideshow.
 * **Grid Columns** / **Rows Before Scrolling** *(Grid mode only):* 1–4 images per row; how many rows show before the grid scrolls instead of growing taller (default: 3, max: 20).
@@ -231,7 +235,7 @@ A single player's 100%-complete or near-complete games, shown as a slideshow, a 
 * **Scroll After (Entries)** *(Ranked List only):* How many rows show before the list scrolls instead of growing taller (default: 10, max: 50).
 * **Bar Color** *(Ranked List only):* **Platform Colors** (default — each bar tinted by that game's own platform: Steam blue, Xbox green, PlayStation blue), or the same named palettes (Vivid, Material, Muted, Soft) and Custom Colors option available on the Leaderboard/Weekly Activity/Platforms cards.
 
-In Grid mode, hovering an image shows a tooltip with the game's title (and platform, if more than one platform is checked) — matching the same tooltip style used elsewhere in this bundle. Slideshow mode shows artwork only, with no title or tooltip — a hover tooltip isn't technically possible there, since every slide occupies the same on-screen position and only differs by which one is currently faded in.
+In Grid mode, hovering an image shows a tooltip with the game's title (and platform, if more than one platform is selected) — matching the same tooltip style used elsewhere in this bundle. Slideshow mode shows artwork only, with no title or tooltip — a hover tooltip isn't technically possible there, since every slide occupies the same on-screen position and only differs by which one is currently faded in.
 
 ![Completion Card Screenshot](images/completion.png)
 
@@ -244,9 +248,9 @@ A configurable, two-column summary of a single player's completion/trophy/achiev
 **UI Configuration Options:**
 * **Card Title:** Optional title displayed above the grid.
 * **Player:** A single player dropdown.
-* **Platforms:** Independently check/uncheck Steam, Xbox, PlayStation, Epic Games, Ubisoft, and GOG (only platforms with a library sensor are listed). Unchecking a platform removes its contribution from every stat below, not just the platform-specific ones.
+* **Platforms:** Select or deselect Steam, Xbox, PlayStation, Epic Games, Ubisoft, and GOG (only platforms with a library sensor are listed). Deselecting a platform removes its contribution from every stat below, not just the platform-specific ones.
 * **Stats to Display:** Independently toggle any of:
-  * **All checked platforms:** Games Tracked, Average Completion, Total Achievements, and Games Completed (games with every achievement earned).
+  * **All selected platforms:** Games Tracked, Average Completion, Total Achievements, and Games Completed (games with every achievement earned).
   * **Xbox:** Total Gamerscore and Xbox Achievements.
   * **PlayStation:** Total Trophies and Platinum/Gold/Silver/Bronze Trophies.
   * **Steam:** Steam Achievements and Total Steam Hours.
@@ -256,7 +260,7 @@ A configurable, two-column summary of a single player's completion/trophy/achiev
 
   **Show group headings** (off by default) adds a heading above each group (General, Xbox, PlayStation, Steam, Epic Games, GOG, Ubisoft). A group with no visible stats gets no heading.
 
-  Each shows as "earned / total" where a total naturally exists (all except Games Tracked, Average Completion, Games Completed, and the hours). A platform's own stats are hidden when that platform is unchecked or the player has no games on it, so the card never shows "0 / 0" for a platform the player doesn't use. Total Achievements counts PlayStation trophies as achievements. A GOG game whose achievement page hasn't been read yet is left out of the achievement counts.
+  Each shows as "earned / total" where a total naturally exists (all except Games Tracked, Average Completion, Games Completed, and the hours). A platform's own stats are hidden when that platform is deselected or the player has no games on it, so the card never shows "0 / 0" for a platform the player doesn't use. Total Achievements counts PlayStation trophies as achievements. A GOG game whose achievement page hasn't been read yet is left out of the achievement counts.
 
 ![Stats Card Screenshot](images/stats.png)
 
@@ -269,9 +273,9 @@ A scrollable, artwork-and-stats browser of a single player's full game library f
 **UI Configuration Options:**
 * **Card Title:** Optional title displayed above the list.
 * **Player:** A single player dropdown.
-* **Platforms:** Steam, Xbox, PlayStation, Epic Games, Ubisoft, and/or GOG — independently check/uncheck which to include. With more than one enabled, icon tabs appear so you can switch between them live (each game row's available stat fields depend on whichever tab is currently active). Epic Games is offered once a player has an Epic library sensor (an Epic account set in Gaming Status), Ubisoft once a player has a Ubisoft library sensor (sent by Gaming Status Agent), and GOG once a player has a GOG library sensor (a GOG profile set in Gaming Status); each tab only appears when that player's library actually has games on it. The Epic library lists the games on the player's public Epic profile (those with at least one Epic achievement unlocked); the Ubisoft library lists the games with achievement data on the player's gaming PC; the GOG library lists the games on the player's public GOG profile that were played through GOG Galaxy.
-* **Exclude Games With Zero Completion:** Hide games with no progress at all (unchecked by default — shows everything).
-* **Show Search Box:** Adds a search field next to the platform tabs, or below them when the card is too narrow for both (unchecked by default), that filters the current tab's list live as you type a partial title — it doesn't require opening the editor, and switching tabs keeps whatever you've typed.
+* **Platforms:** Steam, Xbox, PlayStation, Epic Games, Ubisoft, and/or GOG — select which to include. With more than one enabled, icon tabs appear so you can switch between them live (each game row's available stat fields depend on whichever tab is currently active). Epic Games is offered once a player has an Epic library sensor (an Epic account set in Gaming Status), Ubisoft once a player has a Ubisoft library sensor (sent by Gaming Status Agent), and GOG once a player has a GOG library sensor (a GOG profile set in Gaming Status); each tab only appears when that player's library actually has games on it. The Epic library lists the games on the player's public Epic profile (those with at least one Epic achievement unlocked); the Ubisoft library lists the games with achievement data on the player's gaming PC; the GOG library lists the games on the player's public GOG profile that were played through GOG Galaxy.
+* **Exclude Games With Zero Completion:** Hide games with no progress at all (off by default — shows everything).
+* **Show Search Box:** Adds a search field next to the platform tabs, or below them when the card is too narrow for both (off by default), that filters the current tab's list live as you type a partial title — it doesn't require opening the editor, and switching tabs keeps whatever you've typed.
 * **Sort By:** **Title (A-Z)** (default), **Completion %** (highest first), or **Recently Played**. "Recently Played" uses Xbox's true last-played time, but PlayStation/Steam's last-achievement-earned time, since that's the only recency signal those platforms' library data provides. Ubisoft uses each game's last unlock and GOG its true last-played time. Epic's library data has no recency signal, so Epic games keep their library order.
 * **Artwork:** Same **Cover/Grid (Vertical Portrait)** (default) / **Hero (Horizontal Landscape)** / **Logo (Transparent Title)** / **Icon (Small Square)** options as the Completion Tracker card's Grid/Slideshow modes (Logo/Icon remain available here, since this card is a static list, not a crossfading slideshow). Cover/Logo/Icon display to the left of each game's data, boxed to a fixed size with square corners; Hero displays above it instead, scaled to the row's full width at its own natural aspect ratio, since a wide banner doesn't suit a narrow side thumbnail.
 * **Scroll After (Entries):** How many games show before the list scrolls instead of growing taller (default: 4, 1–50).
@@ -291,12 +295,13 @@ An Exophase-style summary card for a single player on a single platform: avatar,
 * **Player:** A single player dropdown.
 * **Platform:** Steam, Xbox, PlayStation, Epic Games, Ubisoft, or GOG — a single platform at a time. Epic Games, Ubisoft, and GOG are offered once a player has that platform's library sensor, same as the Library card. Epic and GOG libraries come from the player's public profile and work without Gaming Status Agent, but each game row's achievement icons, and Epic's recently-played order, need the Agent, since those unlocks and sessions are recorded on the player's Agent sensor. (GOG's library has its own last-played time, so its rows are in order either way.) Ubisoft needs the Agent for everything, because the Agent sends the Ubisoft library.
 * **Recent Games to Show:** How many of the player's most-recently-played games get their own row (1–10).
-* **Stats to Display:** Total Games in Library, Total Completion Percentage, and Game Completion Percentage (all three always offered — the last one shows each game row's own completion % next to its icons, distinct from the library-wide average above), plus whichever of these apply to the selected platform — **Total Gamerscore** (Xbox), **Total Trophies**/**Total Achievements** (every platform except Xbox), **Total XP** (Epic), **Total Playtime** (Steam and GOG — automatically hidden whenever it's 0, even if checked), and **Trophy Breakdown** (PlayStation — a compact Bronze/Silver/Gold/Platinum count row).
-* **Exclude Games With Zero Completion:** Keeps a game out of the recently-played rows above if it has no real completion data (unchecked by default — shows everything). Useful if this platform's sensor sometimes mis-tracks a game actually played through a different platform (e.g. a PC game launched via a different launcher that an Xbox sensor picks up anyway) — it'll always show 0% since it was never really played here, so hiding it avoids a misleading row. Only affects which games are eligible for these rows, not the Total Games/Completion Percentage stats above, which still reflect the whole library.
-* **Trophy Images** *(PlayStation only, shown when Trophy Breakdown is checked)*: **Official Trophy Images** or **Icons Only**, same option as the PlayStation Trophies card.
-* **Show Achievement Hover:** Toggle the tooltip that appears when hovering an achievement/trophy icon (checked by default). Turn off to disable hovering entirely.
-* **Show Achievement Description** *(shown while Show Achievement Hover is checked)*: Include the achievement/trophy's description text in that tooltip, when the platform provided one — some entries (especially "secret" Steam achievements) have none.
-* **Display Gamertags:** Appends the player's real account name (persona name, gamertag, or online ID) for the selected platform next to their name. For Epic, Ubisoft, and GOG, it's the account name from that platform's library (Epic display name, GOG username, or the Ubisoft name set in Gaming Status Agent's Gamertags menu), falling back to the account on the player's latest Gaming Status Agent session from that launcher. Off by default.
+* **Stats to Display:** Total Games in Library, Total Completion Percentage, and Game Completion Percentage (all three always offered — the last one shows each game row's own completion % next to its icons, distinct from the library-wide average above), plus whichever of these apply to the selected platform — **Total Gamerscore** (Xbox), **Total Trophies**/**Total Achievements** (every platform except Xbox), **Total XP** (Epic), **Total Playtime** (Steam and GOG — automatically hidden whenever it's 0, even if selected), and **Trophy Breakdown** (PlayStation — a compact Bronze/Silver/Gold/Platinum count row).
+* **Exclude Games With Zero Completion:** Keeps a game out of the recently-played rows above if it has no real completion data (off by default — shows everything). Useful if this platform's sensor sometimes mis-tracks a game actually played through a different platform (e.g. a PC game launched via a different launcher that an Xbox sensor picks up anyway) — it'll always show 0% since it was never really played here, so hiding it avoids a misleading row. Only affects which games are eligible for these rows, not the Total Games/Completion Percentage stats above, which still reflect the whole library.
+* **Trophy Images** *(PlayStation only, shown when Trophy Breakdown is selected)*: **Official Trophy Images** or **Icons Only**, same option as the PlayStation Trophies card.
+* **Show Achievement Hover:** Toggle the tooltip that appears when hovering an achievement/trophy icon (on by default). Turn off to disable hovering entirely.
+* **Show Achievement Description** *(shown while Show Achievement Hover is selected)*: Include the achievement/trophy's description text in that tooltip, when the platform provided one — some entries (especially "secret" Steam achievements) have none.
+* **Display Gamertag:** Appends the player's real account name (persona name, gamertag, or online ID) for the selected platform next to their name. For Epic, Ubisoft, and GOG, it's the account name from that platform's library (Epic display name, GOG username, or the Ubisoft name set in Gaming Status Agent's Gamertags menu), falling back to the account on the player's latest Gaming Status Agent session from that launcher. Off by default.
+* **Show Friend's Name:** For a friend's player, shows the friend's name after the friends icon. Off by default. See [Friends' Players](#friends-players).
 
 Hovering an achievement/trophy icon (when enabled) shows a tooltip with its name, description (if available and enabled), and the date/time it was earned. A game row with no captured logo/icon/cover art falls back to its plain title text instead; a game with fewer than four recorded recent unlocks (or none at all) just shows fewer icons rather than a placeholder.
 
@@ -315,7 +320,20 @@ Some cards were merged into the ones above in earlier releases. Their old types 
 | `gaming-status-recent-achievements-card` | Recent Activity, Event Type: Achievements, Display Mode: Table |
 | `gaming-status-achievement-icons-card` | Recent Activity, Event Type: Achievements, Display Mode: Icon Grid |
 | `gaming-status-completion-card` | Completion Tracker, Filter: 100% Complete |
-| `gaming-status-near-completion-card` | Completion Tracker, Filter: Near Completion, Display Mode: List |
+| `gaming-status-near-completion-card` | Completion Tracker, Filter: Near Completion, Display Mode: Ranked List |
+
+---
+
+## Friends' Players
+
+A friend can share their players with you through Gaming Status Server. Their players then show on your cards next to your own. This needs Gaming Status 2026.12.11 or later.
+
+A friend's player has a small friends icon after their name. Hover over the icon to see which friend shared the player. To show the friend's name after the icon, turn on **Show Friends' Names** (**Show Friend's Name** on the Gamercard). It's off by default. These cards have the option: List, Weekly Activity, Leaderboard, Recent Activity, and Gamercard.
+
+Where a card can only show text, a friend's player is written as the player's name followed by the friend's name, e.g. "Sam (Alex)":
+* **Weekly Activity legend:** "Sam (Alex)" with **Show Friends' Names** on, otherwise "Sam".
+* **Recent Activity Icon Grid hover:** always "Sam (Alex)". This way, a friend's Sam and your own Sam can be told apart.
+* **Player dropdowns:** always "Sam (Alex)".
 
 ---
 
@@ -325,7 +343,7 @@ By default, all cards are entirely plug-and-play. They automatically scan your H
 
 The **List** and **Slideshow** cards feature a **Manual Entities** override in their Advanced section. The **Weekly Activity**, **Platforms**, **Leaderboard**, and **Recent Activity** cards use a **Player Filter** setting instead, with a **Selected Players** option that reveals the same kind of field. (**PlayStation Trophies**, **Completion Tracker**, **Stats**, **Library**, and **Gamercard** are always scoped to a single player, so they use a plain player dropdown instead.)
 
-In both cases, just enter a comma-separated list of **player names** — e.g. `player1, player2, player3` — no need to look up or type full entity IDs. Full entity IDs are still accepted too (handy for non-gamer entities like Plex sessions below, or in the rare case a name is ambiguous), and any entry that doesn't match a known player name or an existing entity is silently ignored rather than causing an error.
+In both cases, just enter a comma-separated list of **player names** — e.g. `player1, player2, player3` — no need to look up or type full entity IDs. Full entity IDs are still accepted too (handy for non-gamer entities like Plex sessions below, or in the rare case a name is ambiguous), and any entry that doesn't match a known player name or an existing entity is silently ignored rather than causing an error. For a friend's player, enter the player's name followed by the friend's name in parentheses, e.g. `Sam (Alex)`.
 
 **How Manual Entities interact with Plex (Slideshow card):**
 * **To restrict both gamers AND Plex sessions:** Set the Plex Integration to **None**, and manually type out only the gamers and Plex session sensors you want to see (e.g., `player1, sensor.plex_session_1_tautulli`). The card will automatically format the Tautulli text bubbles correctly.
@@ -492,7 +510,7 @@ type: custom:gaming-status-completion-tracker-card
 title: Completion Tracker
 single_entity: " " # A single player's master sensor ID
 filter: complete # Options: complete (100% Complete), near (Near Completion)
-show_platform_steam: true # Uncheck any of these to exclude that platform's games
+show_platform_steam: true # Set any of these to false to exclude that platform's games
 show_platform_xbox: true
 show_platform_playstation: true
 exclude_playstation_no_platinum: false # filter: complete only
@@ -514,14 +532,14 @@ custom_colors: "" # List mode only. Comma-separated hex colors (used when color_
 type: custom:gaming-status-stats-card
 title: Stats
 single_entity: " " # A single player's master sensor ID
-show_platform_steam: true # Uncheck any of these to exclude that platform from every stat below (and hide its own stats)
+show_platform_steam: true # Set any of these to false to exclude that platform from every stat below (and hide its own stats)
 show_platform_xbox: true
 show_platform_playstation: true
 show_platform_epic: true
 show_platform_ubisoft: true
 show_platform_gog: true
 show_group_headings: false # Adds General / Xbox / PlayStation / Steam / Epic Games / GOG / Ubisoft headings above each group of stats
-show_stat_games_tracked: true # Uncheck any of these to hide that stat
+show_stat_games_tracked: true # Set any of these to false to hide that stat
 show_stat_avg_completion: true
 show_stat_total_achievements: true
 show_stat_games_completed: true
