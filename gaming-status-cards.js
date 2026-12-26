@@ -166,6 +166,206 @@ function gamingStatusTodayKey(hass) {
   return key;
 }
 
+// ====================================================================
+// SHARED: LONGER TIME WINDOWS (MONTH, YEAR, ALL TIME)
+// ====================================================================
+// The weekly windows read the sensors. The longer ones ask the integration's
+// play history, because the sensors keep only about 8 days.
+
+const GAMING_STATUS_LONG_WINDOWS = ["month", "year", "all"];
+const GAMING_STATUS_WINDOW_LABELS = {
+  rolling: "Rolling (Past 7 Days)",
+  calendar: "Calendar (Since Sunday)",
+  month: "This Month",
+  year: "This Year",
+  all: "All Time",
+};
+// How long an answer is used before asking again.
+const GAMING_STATUS_HISTORY_TTL = 60000;
+
+// The window a card shows now: the viewer's pick, or the card's own setting.
+function gamingStatusWindow(card) {
+  return card._pickedWindow || card.config.window || "rolling";
+}
+
+function gamingStatusIsLongWindow(win) {
+  return GAMING_STATUS_LONG_WINDOWS.includes(win);
+}
+
+function gamingStatusWindowOptionsHTML(selected) {
+  const current = GAMING_STATUS_WINDOW_LABELS[selected] ? selected : "rolling";
+  return Object.entries(GAMING_STATUS_WINDOW_LABELS)
+    .map(([key, label]) => `<option value="${key}" ${current === key ? "selected" : ""}>${label}</option>`)
+    .join("");
+}
+
+const GAMING_STATUS_WINDOW_HELP = "This Month, This Year, and All Time need Gaming Status 2026.12.13 or later.";
+const GAMING_STATUS_PICKER_HELP = "Show Week, Month, and Year buttons on the card. Each viewer's choice affects only their own screen, and resets when the page is reloaded.";
+
+function gamingStatusPickerOn(config) {
+  return config.show_window_picker === true || config.show_window_picker === "true";
+}
+
+function gamingStatusPickerOptionsHTML(config) {
+  const on = gamingStatusPickerOn(config);
+  return `<option value="false" ${on ? "" : "selected"}>Off</option><option value="true" ${on ? "selected" : ""}>On</option>`;
+}
+
+// Adds, updates or removes the card's range buttons, above `contentEl`.
+// Week is the card's own weekly window. All is there only for a card set to
+// All Time, as the way back to it.
+function gamingStatusSyncPicker(card, titleEl, contentEl, show) {
+  let el = card._pickerEl;
+  if (!show) {
+    if (el) el.remove();
+    card._pickerEl = null;
+    return;
+  }
+  const own = card.config.window || "rolling";
+  const choices = [
+    [gamingStatusIsLongWindow(own) ? "rolling" : own, "Week"], ["month", "Month"], ["year", "Year"],
+    ...(own === "all" ? [["all", "All"]] : []),
+  ];
+  const key = choices.map(c => c[0]).join();
+  if (!el || el.dataset.choices !== key) {
+    if (el) el.remove();
+    el = document.createElement("div");
+    el.dataset.choices = key;
+    el.setAttribute("role", "group");
+    el.setAttribute("aria-label", "Time window");
+    // Floated, so it shares the title's line when there is one.
+    el.style.cssText = "float:right;display:flex;margin:2px 0 12px 12px;border:1px solid var(--divider-color,rgba(128,128,128,0.4));border-radius:6px;overflow:hidden;";
+    for (const [value, label] of choices) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = label;
+      btn.dataset.window = value;
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        card._pickedWindow = value;
+        card.hass = card._hass;
+      });
+      el.append(btn);
+    }
+    titleEl.before(el);
+    contentEl.style.clear = "both";
+    card._pickerEl = el;
+  }
+  const current = gamingStatusWindow(card);
+  for (const btn of el.children) {
+    const on = btn.dataset.window === current;
+    btn.setAttribute("aria-pressed", String(on));
+    btn.style.cssText = "border:0;padding:0 10px;height:28px;font:inherit;font-size:13px;line-height:28px;cursor:pointer;outline-offset:-2px;"
+      + (on ? "background:var(--primary-color,#03a9f4);color:var(--text-primary-color,#fff);" : "background:transparent;color:var(--primary-text-color);");
+  }
+}
+
+// Requests in progress, so cards that ask the same thing share one.
+const GAMING_STATUS_HISTORY_REQUESTS = new Map();
+function gamingStatusRequestHistory(hass, range, entityIds) {
+  const key = `${range}|${entityIds.join()}`;
+  let request = GAMING_STATUS_HISTORY_REQUESTS.get(key);
+  if (!request) {
+    request = hass.callWS({ type: "gaming_status/play_history", range, entity_ids: entityIds });
+    GAMING_STATUS_HISTORY_REQUESTS.set(key, request);
+    const done = () => GAMING_STATUS_HISTORY_REQUESTS.delete(key);
+    request.then(done, done);
+  }
+  return request;
+}
+
+// The play history for a card's window: {data}, {error}, or {} while the
+// first answer is on its way. The card is updated again when one arrives.
+// An answer older than the time limit stays up until its replacement comes.
+function gamingStatusCardHistory(card, range, entityIds) {
+  const key = `${range}|${entityIds.join()}|${gamingStatusTodayKey(card._hass)}`;
+  let store = card._history;
+  if (!store || store.key !== key) {
+    if (store) clearTimeout(store.timer);
+    store = card._history = { key, at: 0 };
+  }
+  const refresh = () => {
+    if (card._history !== store) return;
+    card._lastHash = null;
+    card.hass = card._hass;
+  };
+  // The public page's own snapshot is the answer there, so it's never old.
+  const ttl = card._hass.readOnly ? 1000 : GAMING_STATUS_HISTORY_TTL;
+  const age = Date.now() - store.at;
+  if (store.loading) return store;
+  if (age >= ttl) {
+    store.loading = true;
+    const settle = (result) => {
+      store.loading = false;
+      store.at = Date.now();
+      store.error = result.error;
+      if (result.data) store.data = result.data;
+      refresh();
+    };
+    gamingStatusRequestHistory(card._hass, range, entityIds).then(
+      data => settle({ data }), error => settle({ error: error || {} }));
+  } else if (!store.timer) {
+    // Something changed since the answer, such as a session ending. Ask
+    // again once it's old enough, even if nothing else changes by then.
+    store.timer = setTimeout(() => {
+      store.timer = null;
+      if (card.isConnected) refresh();
+    }, ttl - age);
+  }
+  return store;
+}
+
+// What to show instead of a chart while there's nothing to draw, or "".
+function gamingStatusHistoryMessage(store) {
+  if (store.data) return "";
+  if (!store.error) return "Loading\u2026";
+  return store.error.code === "unknown_command"
+    ? "Update Gaming Status to 2026.12.13 or later to see this time window."
+    : "Couldn't load the play history.";
+}
+
+// Says what a longer window leaves out, or "" when it's complete.
+function gamingStatusHistoryNote(data, showSince = true) {
+  const notes = [];
+  if (showSince && data.saved_since && (data.range === "all" || data.saved_since > data.start)) {
+    const [y, m, d] = data.saved_since.split("-").map(Number);
+    const day = new Date(y, m - 1, d).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+    notes.push(`Play from before ${day} may be missing.`);
+  }
+  if (data.unavailable && data.unavailable.length) notes.push("Friends' players aren't included.");
+  return notes.join(" ");
+}
+
+function gamingStatusSyncNote(card, contentEl, text) {
+  if (!card._noteEl) {
+    if (!text) return;
+    card._noteEl = document.createElement("div");
+    card._noteEl.style.cssText = "margin-top:8px;font-size:12px;color:var(--secondary-text-color);";
+    contentEl.after(card._noteEl);
+  }
+  card._noteEl.textContent = text;
+  card._noteEl.style.display = text ? "" : "none";
+}
+
+function gamingStatusShowMessage(card, contentEl, text) {
+  contentEl.innerHTML = `<div style="padding:20px;color:var(--secondary-text-color);font-style:italic;">${gamingStatusEscapeHTML(text)}</div>`;
+  card._lastDataHash = null;
+  card._lastRenderArgs = null;
+  gamingStatusSyncNote(card, contentEl, "");
+}
+
+// The two label lines under a longer window's bar. The chart leaves out a
+// second line that only repeats the one before it.
+function gamingStatusBarLabels(data, index) {
+  const { start, end } = data.bars[index];
+  const [y, m, d] = start.split("-").map(Number);
+  const [, em, ed] = end.split("-").map(Number);
+  if (data.unit === "week") return [`${m}/${d}`, start === end ? "" : `to ${em}/${ed}`];
+  if (data.unit === "year") return [String(y), ""];
+  const month = new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: "short" });
+  return [month, String(y)];
+}
+
 // Buckets a session's platform string into the groups the Platforms card
 // charts. Anything that isn't Xbox, PlayStation or Nintendo (Steam, Playnite,
 // Discord, GSA, bare PC, …) rolls up into PC, matching the integration's own
@@ -2285,6 +2485,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
     };
     this._lastHash = null;
     this._lastDataHash = null;
+    this._pickedWindow = null;
   }
 
   set hass(hass) {
@@ -2303,7 +2504,8 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
 
     const hash = gamingStatusEntityHash(hass, entityIds)
       + "|" + this.config.stack_by
-      + "|" + this.config.window
+      + "|" + gamingStatusWindow(this)
+      + "|" + gamingStatusPickerOn(this.config)
       + "|" + this.config.max_games
       + "|" + this.config.hide_empty
       + "|" + this.config.color_palette
@@ -2340,14 +2542,36 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
   _update(entityIds) {
     this._ensureShell();
 
-    const isCal = this.config.window === "calendar";
-    const days = gamingStatusWindowDays(this._hass, isCal);
+    const win = gamingStatusWindow(this);
+    gamingStatusSyncPicker(this, this._titleEl, this._contentEl, gamingStatusPickerOn(this.config));
+
+    // The longer windows give the same shape as the sensors' play_history,
+    // with a bar's first day in place of a day.
+    let history = null;
+    if (gamingStatusIsLongWindow(win)) {
+      const store = gamingStatusCardHistory(this, win, entityIds);
+      const message = gamingStatusHistoryMessage(store);
+      if (message) {
+        gamingStatusShowMessage(this, this._contentEl, message);
+        return;
+      }
+      history = store.data;
+      entityIds = entityIds.filter(id => history.players[id]);
+    }
+    gamingStatusSyncNote(this, this._contentEl, history ? gamingStatusHistoryNote(history) : "");
+
+    const isCal = win === "calendar";
+    const days = history ? history.bars.map(b => b.start) : gamingStatusWindowDays(this._hass, isCal);
+    const playHistoryOf = (id) => history
+      ? Object.fromEntries(days.map((day, i) => [day, history.players[id].bars[i]]))
+      : this._hass.states[id]?.attributes?.play_history || {};
+    const withLabels = (d, i) => history ? { ...d, labels: gamingStatusBarLabels(history, i) } : d;
 
     if (this.config.stack_by === "game") {
       // Aggregate play_history (seconds -> hours) across all entities, keyed by game.
       const aggregated = {};
       for (const entityId of entityIds) {
-        const playHistory = this._hass.states[entityId]?.attributes?.play_history || {};
+        const playHistory = playHistoryOf(entityId);
         for (const day of days) {
           for (const [game, seconds] of Object.entries(playHistory[day] || {})) {
             const hours = (parseFloat(seconds) || 0) / 3600;
@@ -2359,7 +2583,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
         }
       }
 
-      const dailyData = days.map(day => ({ day, groups: aggregated[day] || {} }));
+      const dailyData = days.map((day, i) => withLabels({ day, groups: aggregated[day] || {} }, i));
       const totals = {};
       for (const d of dailyData) {
         for (const [g, h] of Object.entries(d.groups)) {
@@ -2386,8 +2610,8 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
         const name = gamingStatusFriendText(cleanName, sharedFrom, true);
         const label = gamingStatusFriendText(cleanName, sharedFrom, this.config.show_friend_names);
         const gamertag = stateObj.attributes.gamertag || "";
-        const playHistory = stateObj.attributes.play_history || {};
-        const weeklyHours = parseFloat(stateObj.attributes[weeklyAttr]) || 0;
+        const playHistory = playHistoryOf(entityId);
+        const weeklyHours = history ? 0 : parseFloat(stateObj.attributes[weeklyAttr]) || 0;
 
         if (!playerMap[name]) playerMap[name] = { name, label, gamertag, weeklyHours, daily: {} };
 
@@ -2396,14 +2620,17 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
           const h = totalSecs / 3600;
           if (h > 0) playerMap[name].daily[day] = (playerMap[name].daily[day] || 0) + h;
         }
+        if (history) {
+          playerMap[name].weeklyHours = Object.values(playerMap[name].daily).reduce((s, h) => s + h, 0);
+        }
       }
 
       const hideEmpty = this.config.hide_empty === true;
       const players = Object.values(playerMap)
         .sort((a, b) => b.weeklyHours - a.weeklyHours)
         .filter(p => !hideEmpty || Object.values(p.daily).some(h => h > 0));
-      const dailyData = days.map(day => {
-        const entry = { day, groups: {} };
+      const dailyData = days.map((day, i) => {
+        const entry = withLabels({ day, groups: {} }, i);
         for (const p of players) {
           if (p.daily[day]) entry.groups[p.name] = p.daily[day];
         }
@@ -2485,7 +2712,10 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
 
     const n = dailyData.length || 1;
     const slotW = areaW / n;
-    const barW = slotW * 0.65;
+    // Wide only as far as a week's bars get, for a window with few bars.
+    const barW = Math.min(slotW * 0.65, 90);
+    // With many bars, only every few get a label.
+    const labelEvery = dailyData[0]?.labels ? Math.max(1, Math.ceil(46 / slotW)) : 1;
     const barOff = (slotW - barW) / 2;
     const fy = (h) => padT + areaH - (h / niceMax) * areaH;
 
@@ -2501,6 +2731,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
 
     svg += `<line x1="${padL}" y1="${(padT + areaH).toFixed(1)}" x2="${VW - padR}" y2="${(padT + areaH).toFixed(1)}" stroke="rgba(128,128,128,0.3)" stroke-width="1"/>`;
 
+    let lastSubLabel = "";
     dailyData.forEach((d, i) => {
       const slotX = padL + i * slotW;
       const bx = (slotX + barOff).toFixed(1);
@@ -2515,8 +2746,15 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
         yBase -= bh;
       }
 
-      const dt = new Date(d.day + "T12:00:00");
       const cx = (slotX + slotW / 2).toFixed(1);
+      if (d.labels) {
+        if (i % labelEvery) return;
+        svg += `<text x="${cx}" y="${(padT + areaH + 16).toFixed(1)}" text-anchor="middle" font-size="13" fill="var(--primary-text-color,#ddd)">${this._esc(d.labels[0])}</text>`;
+        svg += `<text x="${cx}" y="${(padT + areaH + 30).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--primary-text-color,#ddd)">${this._esc(d.labels[1] === lastSubLabel ? "" : d.labels[1])}</text>`;
+        lastSubLabel = d.labels[1];
+        return;
+      }
+      const dt = new Date(d.day + "T12:00:00");
       svg += `<text x="${cx}" y="${(padT + areaH + 16).toFixed(1)}" text-anchor="middle" font-size="13" fill="var(--primary-text-color,#ddd)">${dt.toLocaleDateString(undefined, { weekday: "short" })}</text>`;
       svg += `<text x="${cx}" y="${(padT + areaH + 30).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--primary-text-color,#ddd)">${dt.getMonth() + 1}/${dt.getDate()}</text>`;
     });
@@ -2624,9 +2862,14 @@ class GamingStatusWeeklyActivityEditor extends HTMLElement {
         <div>
           <div class="section-title">Time Window</div>
           <select id="window">
-            <option value="rolling" ${this._config.window !== "calendar" ? "selected" : ""}>Rolling (Past 7 Days)</option>
-            <option value="calendar" ${this._config.window === "calendar" ? "selected" : ""}>Calendar (Since Sunday)</option>
+            ${gamingStatusWindowOptionsHTML(this._config.window)}
           </select>
+          <div class="helper-text">${GAMING_STATUS_WINDOW_HELP}</div>
+        </div>
+        <div>
+          <div class="section-title">Range Picker</div>
+          <select id="show_window_picker">${gamingStatusPickerOptionsHTML(this._config)}</select>
+          <div class="helper-text">${GAMING_STATUS_PICKER_HELP}</div>
         </div>
         <hr>
         <div>
@@ -2706,8 +2949,8 @@ class GamingStatusWeeklyActivityEditor extends HTMLElement {
         </div>` : ""}
       </div>`;
 
-    const BOOL_FIELDS_WACT = ["show_legend", "hide_empty", "show_gamertags", "show_friend_names"];
-    ["title", "stack_by", "window", "mode", "single_entity", "selected_entities", "max_games", "color_palette", "custom_colors", "show_legend", "hide_empty", "show_gamertags", "show_friend_names"].forEach(id => {
+    const BOOL_FIELDS_WACT = ["show_window_picker", "show_legend", "hide_empty", "show_gamertags", "show_friend_names"];
+    ["title", "stack_by", "window", "show_window_picker", "mode", "single_entity", "selected_entities", "max_games", "color_palette", "custom_colors", "show_legend", "hide_empty", "show_gamertags", "show_friend_names"].forEach(id => {
       const el = this.shadowRoot.getElementById(id);
       if (!el) return;
       el.addEventListener("change", ev => {
@@ -2799,6 +3042,7 @@ class GamingStatusDonutCard extends HTMLElement {
     };
     this._lastHash = null;
     this._lastDataHash = null;
+    this._pickedWindow = null;
   }
 
   set hass(hass) {
@@ -2821,7 +3065,8 @@ class GamingStatusDonutCard extends HTMLElement {
     entityIds.sort();
 
     const hash = gamingStatusEntityHash(hass, entityIds)
-      + "|" + this.config.window
+      + "|" + gamingStatusWindow(this)
+      + "|" + gamingStatusPickerOn(this.config)
       + "|" + this.config.color_palette
       + "|" + this.config.custom_colors
       + "|" + gamingStatusTodayKey(hass);
@@ -2855,7 +3100,23 @@ class GamingStatusDonutCard extends HTMLElement {
   _update(entityIds) {
     this._ensureShell();
 
-    const isCal = this.config.window === "calendar";
+    const win = gamingStatusWindow(this);
+    gamingStatusSyncPicker(this, this._titleEl, this._contentEl, gamingStatusPickerOn(this.config));
+    let history = null;
+    if (gamingStatusIsLongWindow(win)) {
+      const store = gamingStatusCardHistory(this, win, entityIds);
+      const message = gamingStatusHistoryMessage(store);
+      if (message) {
+        gamingStatusShowMessage(this, this._contentEl, message);
+        return;
+      }
+      history = store.data;
+    }
+    // All Time here includes the sensors' own lifetime totals, which go back
+    // further than the play history.
+    gamingStatusSyncNote(this, this._contentEl, history ? gamingStatusHistoryNote(history, win !== "all") : "");
+
+    const isCal = win === "calendar";
     const weeklyAttr = isCal ? "total_weekly_hours" : "rolling_weekly_hours";
     const windowStart = gamingStatusWindowStart(isCal, this._hass);
     const isPlatformPalette = this.config.color_palette === "platform" || !this.config.color_palette;
@@ -2878,6 +3139,11 @@ class GamingStatusDonutCard extends HTMLElement {
     for (const entityId of entityIds) {
       const stateObj = this._hass.states[entityId];
       if (!stateObj) continue;
+      if (history) {
+        const split = history.players[entityId]?.platforms || {};
+        for (const p of platforms) platformTotals[p.key] += (split[p.key] || 0) / 3600;
+        continue;
+      }
       const attrs = stateObj.attributes;
       const sessions = attrs.recent_sessions;
 
@@ -3043,9 +3309,13 @@ class GamingStatusDonutEditor extends HTMLElement {
         </label>
         <label>Time Window
           <select id="window" .configValue="window">
-            <option value="rolling" ${this._config.window !== "calendar" ? "selected" : ""}>Rolling (Past 7 Days)</option>
-            <option value="calendar" ${this._config.window === "calendar" ? "selected" : ""}>Calendar (Since Sunday)</option>
+            ${gamingStatusWindowOptionsHTML(this._config.window)}
           </select>
+          <span class="helper-text">${GAMING_STATUS_WINDOW_HELP}</span>
+        </label>
+        <label>Range Picker
+          <select id="show_window_picker" .configValue="show_window_picker">${gamingStatusPickerOptionsHTML(this._config)}</select>
+          <span class="helper-text">${GAMING_STATUS_PICKER_HELP}</span>
         </label>
         <label>Player Filter
           <select id="mode" .configValue="mode">
@@ -3098,7 +3368,7 @@ class GamingStatusDonutEditor extends HTMLElement {
         </label>
       </div>`;
 
-    const BOOL_FIELDS_DONUT = ["show_legend", "show_total"];
+    const BOOL_FIELDS_DONUT = ["show_window_picker", "show_legend", "show_total"];
     this.shadowRoot.querySelectorAll("input, select").forEach(el => {
       el.addEventListener("change", e => {
         const field = e.target.getAttribute(".configValue");
@@ -3118,6 +3388,8 @@ class GamingStatusDonutEditor extends HTMLElement {
 // ====================================================================
 // CARD 5: GAMING STATUS - LEADERBOARD
 // ====================================================================
+
+const GAMING_STATUS_ALL_TIME_METRICS = ["all_time_hours", "all_time_sessions", "all_time_top_games", "steam_total_playtime"];
 
 class GamingStatusLeaderboardCard extends HTMLElement {
   constructor() {
@@ -3163,6 +3435,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       show_gamertags: config.show_gamertags === true || config.show_gamertags === "true",
     };
     this._lastHash = null;
+    this._pickedWindow = null;
   }
 
   set hass(hass) {
@@ -3201,7 +3474,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
         currentHash += "|steam_lib:" + hass.states[libId].last_updated;
       }
     }
-    currentHash += "|" + gamingStatusTodayKey(hass);
+    currentHash += "|" + gamingStatusTodayKey(hass) + "|" + gamingStatusWindow(this);
 
     if (this._lastHash === currentHash) return;
     this._lastHash = currentHash;
@@ -3344,6 +3617,11 @@ class GamingStatusLeaderboardCard extends HTMLElement {
 
     let entityIdsToProcess = gamingStatusLeaderboardEntityIds(this._hass, this.config);
 
+    // The All-Time metrics have no time window to pick.
+    const hasWindow = !GAMING_STATUS_ALL_TIME_METRICS.includes(this.config.metric);
+    gamingStatusSyncPicker(this, this._titleEl, this.content, hasWindow && gamingStatusPickerOn(this.config));
+    gamingStatusSyncNote(this, this.content, "");
+
     if (this.config.metric === "steam_total_playtime") {
       this._renderSteamTotalPlaytime(entityIdsToProcess);
       return;
@@ -3351,7 +3629,38 @@ class GamingStatusLeaderboardCard extends HTMLElement {
 
     let finalData = [];
 
-    const isCal = this.config.window === "calendar";
+    const win = gamingStatusWindow(this);
+    let metric = this.config.metric;
+    let history = null;
+    if (hasWindow && win === "all" && metric === "hours") {
+      // The sensors' own lifetime totals go back further than the play
+      // history, so these two use them.
+      metric = "all_time_hours";
+    } else if (hasWindow && win === "all" && metric === "game_hours") {
+      metric = "all_time_top_games";
+    } else if (hasWindow && gamingStatusIsLongWindow(win)) {
+      const ids = [...entityIdsToProcess].sort();
+      const store = gamingStatusCardHistory(this, win, ids);
+      const message = gamingStatusHistoryMessage(store);
+      if (message) {
+        gamingStatusShowMessage(this, this.content, message);
+        return;
+      }
+      history = store.data;
+      entityIdsToProcess = entityIdsToProcess.filter(id => history.players[id]);
+      gamingStatusSyncNote(this, this.content, gamingStatusHistoryNote(history));
+    }
+    // {game: seconds} over the window.
+    const breakdownOf = (entityId) => {
+      if (!history) return this._getPlayHistoryBreakdown(this._hass.states[entityId].attributes, isCal);
+      const total = {};
+      for (const bar of history.players[entityId].bars) {
+        for (const [game, seconds] of Object.entries(bar)) total[game] = (total[game] || 0) + seconds;
+      }
+      return total;
+    };
+
+    const isCal = win === "calendar";
     const windowStart = gamingStatusWindowStart(isCal, this._hass);
 
     const getBreakdown = (attrs) => isCal
@@ -3362,10 +3671,10 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       ? (attrs.calendar_longest_session || attrs.total_longest_session || attrs.longest_session || "None")
       : (attrs.rolling_longest_session || attrs.longest_session || "None");
 
-    if (this.config.metric === "game_hours" || this.config.metric === "all_time_top_games") {
+    if (metric === "game_hours" || metric === "all_time_top_games") {
       // "Top Games" style metrics: aggregate across whatever entities the
       // player filter (single/all/selected) resolved to, keyed by game name.
-      const isAllTime = this.config.metric === "all_time_top_games";
+      const isAllTime = metric === "all_time_top_games";
       let gamesMap = {};
       for (const entityId of entityIdsToProcess) {
         const stateObj = this._hass.states[entityId];
@@ -3384,7 +3693,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
             }
           }
         } else {
-          const phBreakdown = this._getPlayHistoryBreakdown(stateObj.attributes, isCal);
+          const phBreakdown = breakdownOf(entityId);
           for (const [game, seconds] of Object.entries(phBreakdown)) {
             const mins = Math.floor((parseFloat(seconds) || 0) / 60);
             if (mins > 0) gamesMap[game] = (gamesMap[game] || 0) + mins;
@@ -3405,17 +3714,22 @@ class GamingStatusLeaderboardCard extends HTMLElement {
         const gamertag = stateObj.attributes.gamertag || "";
         const firstRow = finalData.length;
 
-        if (this.config.metric === "hours") {
-          const hours = parseFloat(stateObj.attributes[isCal ? "total_weekly_hours" : "rolling_weekly_hours"]) || 0;
+        if (metric === "hours") {
+          const hours = history
+            ? Math.round(Object.values(breakdownOf(entityId)).reduce((s, v) => s + v, 0) / 36) / 100
+            : parseFloat(stateObj.attributes[isCal ? "total_weekly_hours" : "rolling_weekly_hours"]) || 0;
           finalData.push({ name: friendlyName, gamertag, value: hours, displayValue: `${hours}h` });
         }
-        else if (this.config.metric === "games") {
-          const phBreakdown = this._getPlayHistoryBreakdown(stateObj.attributes, isCal);
+        else if (metric === "games") {
+          const phBreakdown = breakdownOf(entityId);
           const count = Object.keys(phBreakdown).length;
           finalData.push({ name: friendlyName, gamertag, value: count, displayValue: `${count}` });
         }
-        else if (this.config.metric === "longest") {
-          const longest = this._windowLongestMinutes(stateObj.attributes, windowStart);
+        else if (metric === "longest") {
+          const saved = history && history.players[entityId].longest;
+          const longest = history
+            ? { mins: saved ? Math.floor(saved.seconds / 60) : 0, game: saved ? saved.game : "" }
+            : this._windowLongestMinutes(stateObj.attributes, windowStart);
           if (longest !== null) {
             // Session-log based: correctly reads 0 when nobody has played in the
             // window (e.g. Calendar on a Sunday morning) instead of surfacing a
@@ -3429,11 +3743,11 @@ class GamingStatusLeaderboardCard extends HTMLElement {
             finalData.push({ name: friendlyName, gamertag, value: mins, displayValue: String(longestStr) });
           }
         }
-        else if (this.config.metric === "all_time_hours") {
+        else if (metric === "all_time_hours") {
           const hours = parseFloat(stateObj.attributes.all_time_total_hours) || 0;
           finalData.push({ name: friendlyName, gamertag, value: hours, displayValue: `${hours}h` });
         }
-        else if (this.config.metric === "all_time_sessions") {
+        else if (metric === "all_time_sessions") {
           const count = parseInt(stateObj.attributes.all_time_session_count) || 0;
           finalData.push({ name: friendlyName, gamertag, value: count, displayValue: `${count}` });
         }
@@ -3463,7 +3777,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
         + gamingStatusFriendBadge(item.sharedFrom, this.config.show_friend_names);
       const safeDisplay = escapeHTML(item.displayValue);
 
-      if (this.config.metric === "longest") {
+      if (metric === "longest") {
         html += `
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; border-left: 4px solid ${gamingStatusEscapeHTML(color)}; padding-left: 8px; box-sizing: border-box;">
             <div style="flex-grow: 1; font-size: 14px; font-weight: 500; color: var(--primary-text-color); word-break: break-word;">
@@ -3529,7 +3843,7 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
     const entityOptions = gamingStatusPlayerOptionsHTML(playerEntities, this._config.single_entity, (s) => this._esc(s));
 
     const colorPalette = gamingStatusNormalizePalette(this._config);
-    const isAllTimeMetric = ['all_time_hours', 'all_time_sessions', 'all_time_top_games', 'steam_total_playtime'].includes(this._config.metric);
+    const isAllTimeMetric = GAMING_STATUS_ALL_TIME_METRICS.includes(this._config.metric);
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -3562,9 +3876,13 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
         <div id="window-selector" style="display: ${isAllTimeMetric ? 'none' : 'block'}">
           <label>Time Window
             <select id="window" .configValue="window">
-              <option value="rolling" ${this._config.window !== 'calendar' ? 'selected' : ''}>Rolling (Past 7 Days)</option>
-              <option value="calendar" ${this._config.window === 'calendar' ? 'selected' : ''}>Calendar (Since Sunday)</option>
+              ${gamingStatusWindowOptionsHTML(this._config.window)}
             </select>
+            <span class="helper-text">${GAMING_STATUS_WINDOW_HELP}</span>
+          </label>
+          <label style="margin-top: 15px;">Range Picker
+            <select id="show_window_picker" .configValue="show_window_picker">${gamingStatusPickerOptionsHTML(this._config)}</select>
+            <span class="helper-text">${GAMING_STATUS_PICKER_HELP}</span>
           </label>
         </div>
 
@@ -3650,7 +3968,7 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
         }
 
         if (field === 'metric') {
-            const isAllTime = ['all_time_hours', 'all_time_sessions', 'all_time_top_games', 'steam_total_playtime'].includes(value);
+            const isAllTime = GAMING_STATUS_ALL_TIME_METRICS.includes(value);
             windowSelector.style.display = isAllTime ? 'none' : 'block';
         }
 

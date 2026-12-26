@@ -74,12 +74,13 @@ A dynamic, CSS-animated slideshow that cycles through the high-resolution cover 
 ---
 
 ### 3. Gaming Status - Weekly Activity
-A native SVG stacked bar chart showing daily gaming hours over a rolling 7-day (or calendar) window, stacked either by player or by individual game.
+A native SVG stacked bar chart showing gaming hours by day over the past week, or by week, month, or year over a [longer window](#longer-time-windows), stacked either by player or by individual game.
 
 **UI Configuration Options:**
 * **Chart Title:** Optional title displayed above the chart.
 * **Stack By:** **Player** (each player's own daily hours, stacked) or **Game** (hours aggregated across all selected players, broken down by individual game title).
-* **Time Window:** Choose the time period to display: **Rolling (Past 7 Days)** or **Calendar (Since Sunday)**.
+* **Time Window:** Choose the time period to display, for everyone who views the dashboard: **Rolling (Past 7 Days)**, **Calendar (Since Sunday)**, **This Month**, **This Year**, or **All Time**. See [Longer Time Windows](#longer-time-windows).
+* **Range Picker:** Show **Week**, **Month**, and **Year** buttons on the card, so anyone can switch without editing the dashboard. Off by default.
 * **Player Filter:** Show all tracked players, a single selected player, or a custom subset of players.
 * **Max Games to Display** *(Stack By: Game only)*: Ranks games by total hours across all selected players and shows the top N titles (default: 6, max: 20).
 * **Color Palette:** **Vivid** (default), **Material**, **Muted**, **Soft**, or **Custom Colors**. Colors are assigned to players (or games) in order and cycle if there are more than the palette's 10 colors.
@@ -102,7 +103,8 @@ A native SVG stacked bar chart for visualizing platform usage across your squad:
 
 **UI Configuration Options:**
 * **Card Title:** Optional title displayed above the chart.
-* **Time Window:** Choose the time period to display: **Rolling (Past 7 Days)** or **Calendar (Since Sunday)**.
+* **Time Window:** Choose the time period to display, for everyone who views the dashboard: **Rolling (Past 7 Days)**, **Calendar (Since Sunday)**, **This Month**, **This Year**, or **All Time**. See [Longer Time Windows](#longer-time-windows).
+* **Range Picker:** Show **Week**, **Month**, and **Year** buttons on the card, so anyone can switch without editing the dashboard. Off by default.
 * **Player Filter:** Show all tracked players, a single selected player, or a custom subset of players.
 * **Color Palette:** **Platform Colors (Default)** (native Xbox green, PlayStation blue, PC teal, Nintendo red), one of the named presets (Vivid, Material, Muted, Soft), or **Custom Colors** for a manually entered comma-separated list.
 * **Custom Colors** *(Color Palette: Custom only)*: A comma-separated list of CSS colors, in order: Xbox, PlayStation, PC, and optionally Nintendo. Without a fourth color, Nintendo uses Nintendo red.
@@ -127,7 +129,8 @@ A dependency-free native CSS bar chart that ranks your squad across a variety of
   * **All-Time Session Count** - ranks players by how many completed sessions they've logged, ever.
   * **Top Games: All-Time Hours Per Game (Aggregate)** - like the weekly version, but ranks games by lifetime hours across your whole squad.
   * **Steam Games: Total Playtime** - a per-game breakdown of lifetime Steam playtime, sourced from Steam's own official playtime data (requires **Full Game Library Scan** to be enabled for Steam). Works with all three Player Filter modes just like the other Top Games metrics — a game more than one selected player has played combines into one total bar. A player without Full Game Library Scan enabled for Steam simply contributes nothing; if none of the selected players have any data, the card shows "No playtime totals available" instead of a chart.
-* **Time Window:** Choose the time period to display: **Rolling (Past 7 Days)** or **Calendar (Since Sunday)**. Automatically hidden when an All-Time metric or **Steam Games: Total Playtime** is selected, since neither is scoped to a window.
+* **Time Window:** Choose the time period to display, for everyone who views the dashboard: **Rolling (Past 7 Days)**, **Calendar (Since Sunday)**, **This Month**, **This Year**, or **All Time**. See [Longer Time Windows](#longer-time-windows). Automatically hidden when an All-Time metric or **Steam Games: Total Playtime** is selected, since neither is scoped to a window.
+* **Range Picker:** Show **Week**, **Month**, and **Year** buttons on the card, so anyone can switch without editing the dashboard. Off by default.
 * **Player Filter:** Show all tracked players, a single selected player, or a custom subset of players.
 * **Items to Display (Rows):** Set how many ranked entries are shown (default: 3, max: 20).
 * **Color Palette:** **Vivid** (default), **Material**, **Muted**, **Soft**, or **Custom Colors**. Colors are assigned to rows in order and cycle if there are more than the palette's 10 colors.
@@ -324,6 +327,14 @@ Some cards were merged into the ones above in earlier releases. Their old types 
 
 ---
 
+## Longer Time Windows
+**This Month**, **This Year**, and **All Time** are available on the **Weekly Activity**, **Platforms**, and **Leaderboard** cards. They need Gaming Status 2026.12.13 or later, which keeps a permanent [play history](https://adamjthompson.github.io/Gaming-Status/reference/play-history/).
+
+* **Weekly Activity's bars change with the window:** one per day for a week, one per week for **This Month**, and one per month for **This Year** and **All Time**. **All Time** switches to one per year after 36 months.
+* **Range Picker:** a viewer's choice changes only their own screen, and the card goes back to its **Time Window** when the page is reloaded. **Week** is the card's own weekly window, or **Rolling** if the card is set to a longer one. A card set to **All Time** also has an **All** button. The Leaderboard's All-Time metrics and **Steam Games: Total Playtime** have no time window, so they don't show the buttons.
+* **Older play may be missing:** the play history starts when you first install a Gaming Status version that has it. The card shows a note when that affects what you see. On **All Time**, the Platforms card and the Leaderboard's hours use the sensors' lifetime totals, which go back further.
+* **Friends' players** have no play history on your Home Assistant, so the longer windows leave them out. The Leaderboard's hours on **All Time** still include them.
+
 ## Friends' Players
 
 A friend can share their players with you through Gaming Status Server. Their players then show on your cards next to your own. This needs Gaming Status 2026.12.11 or later.
@@ -391,7 +402,8 @@ avatar_name_map: " " # Only used when show_avatars is true and plex_source is pl
 type: custom:gaming-status-weekly-activity-card
 title: Weekly Activity
 stack_by: player # Options: player, game
-window: rolling # Options: rolling, calendar
+window: rolling # Options: rolling, calendar, month, year, all
+show_window_picker: false # Set to true to show Week, Month, and Year buttons on the card
 mode: all # Options: all, single, selected
 single_entity: " " # A single sensor ID (used when mode is 'single')
 selected_entities: " " # Comma-separated player names or entity IDs (used when mode is 'selected')
@@ -408,7 +420,8 @@ show_friend_names: false # Label a friend's player (shared through Gaming Status
 ```yaml
 type: custom:gaming-status-donut-card
 title: Platform Split
-window: rolling # Options: rolling, calendar
+window: rolling # Options: rolling, calendar, month, year, all
+show_window_picker: false # Set to true to show Week, Month, and Year buttons on the card
 mode: all # Options: all, single, selected
 single_entity: " " # A single sensor ID (used when mode is 'single')
 selected_entities: " " # Comma-separated player names or entity IDs (used when mode is 'selected')
@@ -423,7 +436,8 @@ show_total: true # Set to false to hide the grand total playtime line
 type: custom:gaming-status-leaderboard-card
 title: Gaming Leaderboard
 metric: hours # Options: hours, longest, games, game_hours, all_time_hours, all_time_sessions, all_time_top_games, steam_total_playtime
-window: rolling # Options: rolling, calendar
+window: rolling # Options: rolling, calendar, month, year, all
+show_window_picker: false # Set to true to show Week, Month, and Year buttons on the card
 mode: all # Options: all, single, selected
 single_entity: " " # A single sensor ID (used when mode is 'single')
 selected_entities: " " # Comma-separated player names or entity IDs (used when mode is 'selected')
