@@ -216,8 +216,32 @@ function gamingStatusRollingOptionsHTML(config) {
   return `<option value="true" ${on ? "selected" : ""}>On</option><option value="false" ${on ? "" : "selected"}>Off</option>`;
 }
 
-function gamingStatusIsLongWindow(win) {
-  return GAMING_STATUS_LONG_WINDOWS.includes(win);
+// Whether a window comes from the play history: everything but this week.
+function gamingStatusNeedsHistory(card, win) {
+  return GAMING_STATUS_LONG_WINDOWS.includes(win) || gamingStatusBack(card) > 0;
+}
+
+function gamingStatusArrowsOn(card) {
+  const on = card.config.show_period_arrows;
+  // The public page has only the current periods.
+  return (on === true || on === "true") && !(card._hass && card._hass.readOnly);
+}
+
+// How many periods before the current one the viewer has gone.
+function gamingStatusBack(card) {
+  return gamingStatusArrowsOn(card) && gamingStatusWindow(card) !== "all" ? card._periodsBack || 0 : 0;
+}
+
+// Forgets what the viewer picked, when the card's settings change.
+function gamingStatusResetView(card) {
+  card._pickedWindow = null;
+  card._periodsBack = 0;
+}
+
+// The part of a card's change hash for its time window.
+function gamingStatusWindowHash(card) {
+  return [gamingStatusWindow(card), gamingStatusRolling(card.config), gamingStatusPickerOn(card.config),
+    gamingStatusArrowsOn(card), gamingStatusBack(card)].join("|");
 }
 
 function gamingStatusWindowOptionsHTML(config) {
@@ -229,14 +253,15 @@ function gamingStatusWindowOptionsHTML(config) {
 
 const GAMING_STATUS_WINDOW_HELP = "Month, Year, and All Time need Gaming Status 2026.12.13 or later.";
 const GAMING_STATUS_ROLLING_HELP = "On: the past 7 days, 4 weeks, or 12 months. Off: since Sunday, the 1st of the month, or January 1. All Time is the same either way.";
+const GAMING_STATUS_ARROWS_HELP = "Show arrows for going back to earlier weeks, months, or years. They change only the viewer's own screen, and aren't shown on All Time or the public page.";
 const GAMING_STATUS_PICKER_HELP = "Show Week, Month, Year, and All buttons on the card. Each viewer's choice affects only their own screen, and resets when the page is reloaded.";
 
 function gamingStatusPickerOn(config) {
   return config.show_window_picker === true || config.show_window_picker === "true";
 }
 
-function gamingStatusPickerOptionsHTML(config) {
-  const on = gamingStatusPickerOn(config);
+function gamingStatusPickerOptionsHTML(config, field = "show_window_picker") {
+  const on = config[field] === true || config[field] === "true";
   return `<option value="false" ${on ? "" : "selected"}>Off</option><option value="true" ${on ? "selected" : ""}>On</option>`;
 }
 
@@ -271,6 +296,7 @@ function gamingStatusSyncPicker(card, titleEl, show) {
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         card._pickedWindow = value;
+        card._periodsBack = 0;
         card.hass = card._hass;
       });
       el.append(btn);
@@ -294,12 +320,12 @@ function gamingStatusSyncPicker(card, titleEl, show) {
 
 // Requests in progress, so cards that ask the same thing share one.
 const GAMING_STATUS_HISTORY_REQUESTS = new Map();
-function gamingStatusRequestHistory(hass, range, rolling, entityIds) {
-  const key = `${range}|${rolling}|${entityIds.join()}`;
+function gamingStatusRequestHistory(hass, range, rolling, back, entityIds) {
+  const key = `${range}|${rolling}|${back}|${entityIds.join()}`;
   let request = GAMING_STATUS_HISTORY_REQUESTS.get(key);
   if (!request) {
     request = hass.callWS({
-      type: "gaming_status/play_history", range, entity_ids: entityIds, ...(rolling ? { rolling } : {}),
+      type: "gaming_status/play_history", range, entity_ids: entityIds, ...(rolling ? { rolling } : {}), ...(back ? { back } : {}),
     });
     GAMING_STATUS_HISTORY_REQUESTS.set(key, request);
     const done = () => GAMING_STATUS_HISTORY_REQUESTS.delete(key);
@@ -313,7 +339,8 @@ function gamingStatusRequestHistory(hass, range, rolling, entityIds) {
 // An answer older than the time limit stays up until its replacement comes.
 function gamingStatusCardHistory(card, range, entityIds) {
   const rolling = range !== "all" && gamingStatusRolling(card.config);
-  const key = `${range}|${rolling}|${entityIds.join()}|${gamingStatusTodayKey(card._hass)}`;
+  const back = gamingStatusBack(card);
+  const key = `${range}|${rolling}|${back}|${entityIds.join()}|${gamingStatusTodayKey(card._hass)}`;
   let store = card._history;
   if (!store || store.key !== key) {
     if (store) clearTimeout(store.timer);
@@ -337,7 +364,7 @@ function gamingStatusCardHistory(card, range, entityIds) {
       if (result.data) store.data = result.data;
       refresh();
     };
-    gamingStatusRequestHistory(card._hass, range, rolling, entityIds).then(
+    gamingStatusRequestHistory(card._hass, range, rolling, back, entityIds).then(
       data => settle({ data }), error => settle({ error: error || {} }));
   } else if (!store.timer) {
     // Something changed since the answer, such as a session ending. Ask
@@ -357,8 +384,8 @@ function gamingStatusHistoryMessage(store) {
   if (store.error.code === "unknown_command") {
     return "Update Gaming Status to 2026.12.13 or later to see this time window.";
   }
-  // The first 2026.12.13 builds answer, but refuse a rolling window. They
-  // have the same version number, so naming one wouldn't help.
+  // The first 2026.12.13 builds answer, but refuse a rolling window or an
+  // earlier period. They have the same version number, so naming one wouldn't help.
   return store.error.code === "invalid_format"
     ? "Install the newest Gaming Status release to see this time window."
     : "Couldn't load the play history.";
@@ -368,6 +395,100 @@ function gamingStatusShowMessage(card, contentEl, text) {
   contentEl.innerHTML = `<div style="padding:20px;color:var(--secondary-text-color);font-style:italic;">${gamingStatusEscapeHTML(text)}</div>`;
   card._lastDataHash = null;
   card._lastRenderArgs = null;
+}
+
+// The play history to draw, or null when the card has nothing new to draw
+// yet. While another period loads, the last one stays up, faded, so the card
+// doesn't change size twice.
+function gamingStatusHistoryToDraw(card, win, entityIds, contentEl) {
+  const store = gamingStatusCardHistory(card, win, entityIds);
+  if (!store.data && !store.error && contentEl.hasChildNodes()) {
+    contentEl.style.opacity = "0.5";
+    return null;
+  }
+  const message = gamingStatusHistoryMessage(store);
+  if (message) gamingStatusShowMessage(card, contentEl, message);
+  gamingStatusSyncArrows(card, contentEl, store.data);
+  return message ? null : store.data;
+}
+
+// The dates between the arrows, such as "Dec 13 \u2013 Dec 19", "December 2026",
+// or "2026".
+function gamingStatusPeriodLabel(card, win, start, end) {
+  const parse = (key) => { const [y, m, d] = key.split("-").map(Number); return new Date(y, m - 1, d); };
+  const from = parse(start), to = parse(end);
+  if (!gamingStatusRolling(card.config)) {
+    if (win === "year") return String(from.getFullYear());
+    if (win === "month") return from.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  }
+  const thisYear = gamingStatusToday(card._hass).y;
+  const options = win === "year" ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" };
+  if (from.getFullYear() !== thisYear || to.getFullYear() !== thisYear) options.year = "numeric";
+  return `${from.toLocaleDateString(undefined, options)} \u2013 ${to.toLocaleDateString(undefined, options)}`;
+}
+
+// Adds, updates or removes the arrows above the chart. `data` is the play
+// history shown, if any: this week comes from the sensors instead.
+function gamingStatusSyncArrows(card, contentEl, data, show = true) {
+  if (contentEl.style.opacity) contentEl.style.opacity = "";
+  const win = gamingStatusWindow(card);
+  let el = card._arrowsEl;
+  if (!show || win === "all" || !gamingStatusArrowsOn(card)) {
+    if (el) el.remove();
+    card._arrowsEl = null;
+    return;
+  }
+  const go = (back) => {
+    card._periodsBack = back;
+    card.hass = card._hass;
+  };
+  if (!el) {
+    el = card._arrowsEl = document.createElement("div");
+    el.setAttribute("role", "group");
+    el.setAttribute("aria-label", "Time period");
+    el.style.cssText = "display:flex;justify-content:center;align-items:center;margin-bottom:8px;";
+    const add = (text, css, target) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = text;
+      btn.style.cssText = `border:0;background:transparent;color:var(--primary-text-color);font:inherit;${css}`;
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        go(target());
+      });
+      el.append(btn);
+    };
+    const arrow = "font-size:24px;line-height:32px;width:44px;height:32px;padding:0;";
+    add("\u2039", arrow, () => gamingStatusBack(card) + 1);
+    // Wide enough that the arrows stay put for most dates.
+    add("", "font-size:14px;line-height:32px;min-width:150px;padding:0 4px;", () => 0);
+    add("\u203a", arrow, () => Math.max(0, gamingStatusBack(card) - 1));
+    contentEl.before(el);
+  }
+  const back = gamingStatusBack(card);
+  const [prev, label, next] = el.children;
+  const enable = (btn, on) => {
+    btn.disabled = !on;
+    btn.style.cursor = on ? "pointer" : "default";
+  };
+  if (data) {
+    label.textContent = gamingStatusPeriodLabel(card, win, data.start, data.bars[data.bars.length - 1].end);
+  } else if (!gamingStatusNeedsHistory(card, win)) {
+    const days = gamingStatusWindowDays(card._hass, gamingStatusIsCalendarWeek(card));
+    label.textContent = gamingStatusPeriodLabel(card, win, days[0], days[days.length - 1]);
+  } else {
+    label.textContent = "";
+  }
+  prev.setAttribute("aria-label", `Previous ${win}`);
+  next.setAttribute("aria-label", `Next ${win}`);
+  label.title = back ? `Back to the current ${win}` : "";
+  // Without an answer there's no telling what's earlier, except from this
+  // week, which doesn't ask.
+  enable(prev, data ? data.has_earlier !== false : !gamingStatusNeedsHistory(card, win));
+  enable(label, back > 0);
+  enable(next, back > 0);
+  prev.style.opacity = prev.disabled ? "0.3" : "";
+  next.style.opacity = next.disabled ? "0.3" : "";
 }
 
 // The two label lines under a longer window's bar. The chart leaves out a
@@ -2501,7 +2622,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
     };
     this._lastHash = null;
     this._lastDataHash = null;
-    this._pickedWindow = null;
+    gamingStatusResetView(this);
   }
 
   set hass(hass) {
@@ -2520,9 +2641,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
 
     const hash = gamingStatusEntityHash(hass, entityIds)
       + "|" + this.config.stack_by
-      + "|" + gamingStatusWindow(this)
-      + "|" + gamingStatusRolling(this.config)
-      + "|" + gamingStatusPickerOn(this.config)
+      + "|" + gamingStatusWindowHash(this)
       + "|" + this.config.max_games
       + "|" + this.config.hide_empty
       + "|" + this.config.color_palette
@@ -2565,15 +2684,12 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
     // The longer windows give the same shape as the sensors' play_history,
     // with a bar's first day in place of a day.
     let history = null;
-    if (gamingStatusIsLongWindow(win)) {
-      const store = gamingStatusCardHistory(this, win, entityIds);
-      const message = gamingStatusHistoryMessage(store);
-      if (message) {
-        gamingStatusShowMessage(this, this._contentEl, message);
-        return;
-      }
-      history = store.data;
+    if (gamingStatusNeedsHistory(this, win)) {
+      history = gamingStatusHistoryToDraw(this, win, entityIds, this._contentEl);
+      if (!history) return;
       entityIds = entityIds.filter(id => history.players[id]);
+    } else {
+      gamingStatusSyncArrows(this, this._contentEl);
     }
 
     const isCal = gamingStatusIsCalendarWeek(this);
@@ -2581,7 +2697,8 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
     const playHistoryOf = (id) => history
       ? Object.fromEntries(days.map((day, i) => [day, history.players[id].bars[i]]))
       : this._hass.states[id]?.attributes?.play_history || {};
-    const withLabels = (d, i) => history ? { ...d, labels: gamingStatusBarLabels(history, i) } : d;
+    // A past week's bars are days, labeled like this week's.
+    const withLabels = (d, i) => history && history.unit !== "day" ? { ...d, labels: gamingStatusBarLabels(history, i) } : d;
 
     if (this.config.stack_by === "game") {
       // Aggregate play_history (seconds -> hours) across all entities, keyed by game.
@@ -2892,6 +3009,11 @@ class GamingStatusWeeklyActivityEditor extends HTMLElement {
           <select id="show_window_picker">${gamingStatusPickerOptionsHTML(this._config)}</select>
           <div class="helper-text">${GAMING_STATUS_PICKER_HELP}</div>
         </div>
+        <div>
+          <div class="section-title">Period Arrows</div>
+          <select id="show_period_arrows">${gamingStatusPickerOptionsHTML(this._config, "show_period_arrows")}</select>
+          <div class="helper-text">${GAMING_STATUS_ARROWS_HELP}</div>
+        </div>
         <hr>
         <div>
           <div class="section-title">Player Filter</div>
@@ -2970,8 +3092,8 @@ class GamingStatusWeeklyActivityEditor extends HTMLElement {
         </div>` : ""}
       </div>`;
 
-    const BOOL_FIELDS_WACT = ["show_window_picker", "show_legend", "hide_empty", "show_gamertags", "show_friend_names"];
-    ["title", "stack_by", "window", "rolling", "show_window_picker", "mode", "single_entity", "selected_entities", "max_games", "color_palette", "custom_colors", "show_legend", "hide_empty", "show_gamertags", "show_friend_names"].forEach(id => {
+    const BOOL_FIELDS_WACT = ["show_window_picker", "show_period_arrows", "show_legend", "hide_empty", "show_gamertags", "show_friend_names"];
+    ["title", "stack_by", "window", "rolling", "show_window_picker", "show_period_arrows", "mode", "single_entity", "selected_entities", "max_games", "color_palette", "custom_colors", "show_legend", "hide_empty", "show_gamertags", "show_friend_names"].forEach(id => {
       const el = this.shadowRoot.getElementById(id);
       if (!el) return;
       el.addEventListener("change", ev => {
@@ -3064,7 +3186,7 @@ class GamingStatusDonutCard extends HTMLElement {
     };
     this._lastHash = null;
     this._lastDataHash = null;
-    this._pickedWindow = null;
+    gamingStatusResetView(this);
   }
 
   set hass(hass) {
@@ -3087,9 +3209,7 @@ class GamingStatusDonutCard extends HTMLElement {
     entityIds.sort();
 
     const hash = gamingStatusEntityHash(hass, entityIds)
-      + "|" + gamingStatusWindow(this)
-      + "|" + gamingStatusRolling(this.config)
-      + "|" + gamingStatusPickerOn(this.config)
+      + "|" + gamingStatusWindowHash(this)
       + "|" + this.config.color_palette
       + "|" + this.config.custom_colors
       + "|" + gamingStatusTodayKey(hass);
@@ -3126,14 +3246,11 @@ class GamingStatusDonutCard extends HTMLElement {
     const win = gamingStatusWindow(this);
     gamingStatusSyncPicker(this, this._titleEl, gamingStatusPickerOn(this.config));
     let history = null;
-    if (gamingStatusIsLongWindow(win)) {
-      const store = gamingStatusCardHistory(this, win, entityIds);
-      const message = gamingStatusHistoryMessage(store);
-      if (message) {
-        gamingStatusShowMessage(this, this._contentEl, message);
-        return;
-      }
-      history = store.data;
+    if (gamingStatusNeedsHistory(this, win)) {
+      history = gamingStatusHistoryToDraw(this, win, entityIds, this._contentEl);
+      if (!history) return;
+    } else {
+      gamingStatusSyncArrows(this, this._contentEl);
     }
 
     const isCal = gamingStatusIsCalendarWeek(this);
@@ -3341,6 +3458,10 @@ class GamingStatusDonutEditor extends HTMLElement {
           <select id="show_window_picker" .configValue="show_window_picker">${gamingStatusPickerOptionsHTML(this._config)}</select>
           <span class="helper-text">${GAMING_STATUS_PICKER_HELP}</span>
         </label>
+        <label>Period Arrows
+          <select id="show_period_arrows" .configValue="show_period_arrows">${gamingStatusPickerOptionsHTML(this._config, "show_period_arrows")}</select>
+          <span class="helper-text">${GAMING_STATUS_ARROWS_HELP}</span>
+        </label>
         <label>Player Filter
           <select id="mode" .configValue="mode">
             <option value="all" ${this._config.mode === "all" || !this._config.mode ? "selected" : ""}>All Tracked Players</option>
@@ -3392,7 +3513,7 @@ class GamingStatusDonutEditor extends HTMLElement {
         </label>
       </div>`;
 
-    const BOOL_FIELDS_DONUT = ["show_window_picker", "show_legend", "show_total"];
+    const BOOL_FIELDS_DONUT = ["show_window_picker", "show_period_arrows", "show_legend", "show_total"];
     this.shadowRoot.querySelectorAll("input, select").forEach(el => {
       el.addEventListener("change", e => {
         const field = e.target.getAttribute(".configValue");
@@ -3460,7 +3581,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       show_gamertags: config.show_gamertags === true || config.show_gamertags === "true",
     };
     this._lastHash = null;
-    this._pickedWindow = null;
+    gamingStatusResetView(this);
   }
 
   set hass(hass) {
@@ -3499,7 +3620,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
         currentHash += "|steam_lib:" + hass.states[libId].last_updated;
       }
     }
-    currentHash += "|" + gamingStatusTodayKey(hass) + "|" + gamingStatusWindow(this) + "|" + gamingStatusRolling(this.config);
+    currentHash += "|" + gamingStatusTodayKey(hass) + "|" + gamingStatusWindowHash(this);
 
     if (this._lastHash === currentHash) return;
     this._lastHash = currentHash;
@@ -3647,6 +3768,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
     gamingStatusSyncPicker(this, this._titleEl, hasWindow && gamingStatusPickerOn(this.config));
 
     if (this.config.metric === "steam_total_playtime") {
+      gamingStatusSyncArrows(this, this.content, null, false);
       this._renderSteamTotalPlaytime(entityIdsToProcess);
       return;
     }
@@ -3662,17 +3784,12 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       metric = "all_time_hours";
     } else if (hasWindow && win === "all" && metric === "game_hours") {
       metric = "all_time_top_games";
-    } else if (hasWindow && gamingStatusIsLongWindow(win)) {
-      const ids = [...entityIdsToProcess].sort();
-      const store = gamingStatusCardHistory(this, win, ids);
-      const message = gamingStatusHistoryMessage(store);
-      if (message) {
-        gamingStatusShowMessage(this, this.content, message);
-        return;
-      }
-      history = store.data;
+    } else if (hasWindow && gamingStatusNeedsHistory(this, win)) {
+      history = gamingStatusHistoryToDraw(this, win, [...entityIdsToProcess].sort(), this.content);
+      if (!history) return;
       entityIdsToProcess = entityIdsToProcess.filter(id => history.players[id]);
     }
+    if (!history) gamingStatusSyncArrows(this, this.content, null, hasWindow);
     // {game: seconds} over the window.
     const breakdownOf = (entityId) => {
       if (!history) return this._getPlayHistoryBreakdown(this._hass.states[entityId].attributes, isCal);
@@ -3910,6 +4027,10 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
           <label style="margin-top: 15px;">Range Picker
             <select id="show_window_picker" .configValue="show_window_picker">${gamingStatusPickerOptionsHTML(this._config)}</select>
             <span class="helper-text">${GAMING_STATUS_PICKER_HELP}</span>
+          </label>
+          <label style="margin-top: 15px;">Period Arrows
+            <select id="show_period_arrows" .configValue="show_period_arrows">${gamingStatusPickerOptionsHTML(this._config, "show_period_arrows")}</select>
+            <span class="helper-text">${GAMING_STATUS_ARROWS_HELP}</span>
           </label>
         </div>
 

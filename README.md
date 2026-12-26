@@ -82,6 +82,7 @@ A native SVG stacked bar chart showing gaming hours by day over the past week, o
 * **Time Window:** Choose the time period to display, for everyone who views the dashboard: **Week**, **Month**, **Year**, or **All Time**. See [Time Windows](#time-windows).
 * **Rolling:** On for the past 7 days, 4 weeks, or 12 months. Off to start on Sunday, the 1st of the month, or January 1. On by default.
 * **Range Picker:** Show **Week**, **Month**, **Year**, and **All** buttons on the card, so anyone can switch without editing the dashboard. Off by default.
+* **Period Arrows:** Show arrows for going back to earlier weeks, months, or years. Off by default.
 * **Player Filter:** Show all tracked players, a single selected player, or a custom subset of players.
 * **Max Games to Display** *(Stack By: Game only)*: Ranks games by total hours across all selected players and shows the top N titles (default: 6, max: 20).
 * **Color Palette:** **Vivid** (default), **Material**, **Muted**, **Soft**, or **Custom Colors**. Colors are assigned to players (or games) in order and cycle if there are more than the palette's 10 colors.
@@ -107,6 +108,7 @@ A native SVG stacked bar chart for visualizing platform usage across your squad:
 * **Time Window:** Choose the time period to display, for everyone who views the dashboard: **Week**, **Month**, **Year**, or **All Time**. See [Time Windows](#time-windows).
 * **Rolling:** On for the past 7 days, 4 weeks, or 12 months. Off to start on Sunday, the 1st of the month, or January 1. On by default.
 * **Range Picker:** Show **Week**, **Month**, **Year**, and **All** buttons on the card, so anyone can switch without editing the dashboard. Off by default.
+* **Period Arrows:** Show arrows for going back to earlier weeks, months, or years. Off by default.
 * **Player Filter:** Show all tracked players, a single selected player, or a custom subset of players.
 * **Color Palette:** **Platform Colors (Default)** (native Xbox green, PlayStation blue, PC teal, Nintendo red), one of the named presets (Vivid, Material, Muted, Soft), or **Custom Colors** for a manually entered comma-separated list.
 * **Custom Colors** *(Color Palette: Custom only)*: A comma-separated list of CSS colors, in order: Xbox, PlayStation, PC, and optionally Nintendo. Without a fourth color, Nintendo uses Nintendo red.
@@ -134,6 +136,7 @@ A dependency-free native CSS bar chart that ranks your squad across a variety of
 * **Time Window:** Choose the time period to display, for everyone who views the dashboard: **Week**, **Month**, **Year**, or **All Time**. See [Time Windows](#time-windows). Automatically hidden when an All-Time metric or **Steam Games: Total Playtime** is selected, since neither is scoped to a window.
 * **Rolling:** On for the past 7 days, 4 weeks, or 12 months. Off to start on Sunday, the 1st of the month, or January 1. On by default.
 * **Range Picker:** Show **Week**, **Month**, **Year**, and **All** buttons on the card, so anyone can switch without editing the dashboard. Off by default.
+* **Period Arrows:** Show arrows for going back to earlier weeks, months, or years. Off by default.
 * **Player Filter:** Show all tracked players, a single selected player, or a custom subset of players.
 * **Items to Display (Rows):** Set how many ranked entries are shown (default: 3, max: 20).
 * **Color Palette:** **Vivid** (default), **Material**, **Muted**, **Soft**, or **Custom Colors**. Colors are assigned to rows in order and cycle if there are more than the palette's 10 colors.
@@ -341,6 +344,7 @@ The **Weekly Activity**, **Platforms**, and **Leaderboard** cards share these se
 | **All Time** | Everything | Everything | One per month, or one per year after 36 months |
 
 * **Range Picker:** a viewer's choice changes only their own screen, and the card goes back to its **Time Window** when the page is reloaded. **Rolling** applies to every button except **All**. The Leaderboard's All-Time metrics and **Steam Games: Total Playtime** have no time window, so they don't show the buttons.
+* **Period Arrows:** each arrow moves by one week, month, or year, or by 4 weeks or 12 months with **Rolling** on. Select the dates between the arrows to return to the current period. Earlier periods come from the play history, so they don't include friends' players. The arrows aren't shown on **All Time** or on the public page, and need Gaming Status 2026.12.13 or later.
 * **Weeks in a rolling month** are 7-day blocks that end today, so they don't start on Sunday. In a calendar month, the first and last weeks can be shorter than 7 days.
 * **Older cards keep what they show.** In YAML, `window: rolling` and `window: calendar` still work, and mean a week with **Rolling** on or off. Without a `rolling` line, `window: month` and `window: year` are calendar ones.
 * **Older play may be missing:** the play history starts when you first install a Gaming Status version that has it. On **All Time**, the Platforms card and the Leaderboard's hours use the sensors' lifetime totals, which go back further.
@@ -416,6 +420,7 @@ stack_by: player # Options: player, game
 window: week # Options: week, month, year, all
 rolling: true # true for the past 7 days, 4 weeks, or 12 months; false to start on Sunday, the 1st, or January 1
 show_window_picker: false # Set to true to show Week, Month, Year, and All buttons on the card
+show_period_arrows: false # Set to true to show arrows for earlier weeks, months, or years
 mode: all # Options: all, single, selected
 single_entity: " " # A single sensor ID (used when mode is 'single')
 selected_entities: " " # Comma-separated player names or entity IDs (used when mode is 'selected')
@@ -435,6 +440,7 @@ title: Platform Split
 window: week # Options: week, month, year, all
 rolling: true # true for the past 7 days, 4 weeks, or 12 months; false to start on Sunday, the 1st, or January 1
 show_window_picker: false # Set to true to show Week, Month, Year, and All buttons on the card
+show_period_arrows: false # Set to true to show arrows for earlier weeks, months, or years
 mode: all # Options: all, single, selected
 single_entity: " " # A single sensor ID (used when mode is 'single')
 selected_entities: " " # Comma-separated player names or entity IDs (used when mode is 'selected')
@@ -452,6 +458,7 @@ metric: hours # Options: hours, longest, games, game_hours, all_time_hours, all_
 window: week # Options: week, month, year, all
 rolling: true # true for the past 7 days, 4 weeks, or 12 months; false to start on Sunday, the 1st, or January 1
 show_window_picker: false # Set to true to show Week, Month, Year, and All buttons on the card
+show_period_arrows: false # Set to true to show arrows for earlier weeks, months, or years
 mode: all # Options: all, single, selected
 single_entity: " " # A single sensor ID (used when mode is 'single')
 selected_entities: " " # Comma-separated player names or entity IDs (used when mode is 'selected')
