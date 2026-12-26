@@ -320,12 +320,13 @@ function gamingStatusSyncPicker(card, titleEl, show) {
 
 // Requests in progress, so cards that ask the same thing share one.
 const GAMING_STATUS_HISTORY_REQUESTS = new Map();
-function gamingStatusRequestHistory(hass, range, rolling, back, entityIds) {
-  const key = `${range}|${rolling}|${back}|${entityIds.join()}`;
+function gamingStatusRequestHistory(hass, range, rolling, back, entityIds, daily) {
+  const key = `${range}|${daily}|${rolling}|${back}|${entityIds.join()}`;
   let request = GAMING_STATUS_HISTORY_REQUESTS.get(key);
   if (!request) {
     request = hass.callWS({
       type: "gaming_status/play_history", range, entity_ids: entityIds, ...(rolling ? { rolling } : {}), ...(back ? { back } : {}),
+      ...(daily ? { daily } : {}),
     });
     GAMING_STATUS_HISTORY_REQUESTS.set(key, request);
     const done = () => GAMING_STATUS_HISTORY_REQUESTS.delete(key);
@@ -352,7 +353,8 @@ function gamingStatusCardHistory(card, range, entityIds) {
     card.hass = card._hass;
   };
   // The public page's own snapshot is the answer there, so it's never old.
-  const ttl = card._hass.readOnly ? 1000 : GAMING_STATUS_HISTORY_TTL;
+  // A year of days is a larger answer, so it's asked for less often.
+  const ttl = card._hass.readOnly ? 1000 : GAMING_STATUS_HISTORY_TTL * (card._daily ? 5 : 1);
   const age = Date.now() - store.at;
   if (store.loading) return store;
   if (age >= ttl) {
@@ -364,7 +366,7 @@ function gamingStatusCardHistory(card, range, entityIds) {
       if (result.data) store.data = result.data;
       refresh();
     };
-    gamingStatusRequestHistory(card._hass, range, rolling, back, entityIds).then(
+    gamingStatusRequestHistory(card._hass, range, rolling, back, entityIds, !!card._daily).then(
       data => settle({ data }), error => settle({ error: error || {} }));
   } else if (!store.timer) {
     // Something changed since the answer, such as a session ending. Ask
@@ -378,9 +380,13 @@ function gamingStatusCardHistory(card, range, entityIds) {
 }
 
 // What to show instead of a chart while there's nothing to draw, or "".
-function gamingStatusHistoryMessage(store) {
+function gamingStatusHistoryMessage(store, daily) {
   if (store.data) return "";
   if (!store.error) return "Loading\u2026";
+  // Older versions don't know the command, or refuse a year of days.
+  if (daily && ["unknown_command", "invalid_format"].includes(store.error.code)) {
+    return "Update Gaming Status to 2026.12.14 or later to see this card.";
+  }
   if (store.error.code === "unknown_command") {
     return "Update Gaming Status to 2026.12.13 or later to see this time window.";
   }
@@ -406,7 +412,7 @@ function gamingStatusHistoryToDraw(card, win, entityIds, contentEl) {
     contentEl.style.opacity = "0.5";
     return null;
   }
-  const message = gamingStatusHistoryMessage(store);
+  const message = gamingStatusHistoryMessage(store, card._daily);
   if (message) gamingStatusShowMessage(card, contentEl, message);
   gamingStatusSyncArrows(card, contentEl, store.data);
   return message ? null : store.data;
@@ -9362,6 +9368,530 @@ class GamingStatusGamercardEditor extends HTMLElement {
 }
 
 // ====================================================================
+// CARD 16: GAMING STATUS - YEAR CALENDAR
+// ====================================================================
+
+// The fewest hours for each shade above "none", lightest first.
+const GAMING_STATUS_CALENDAR_LEVELS = [0, 1, 2, 4];
+const GAMING_STATUS_CALENDAR_OPACITY = [0.3, 0.52, 0.76, 1];
+const GAMING_STATUS_CALENDAR_EMPTY = "rgba(128,128,128,0.16)";
+// Squares smaller than this are hard to select, so the year is split into
+// more rows of months instead.
+const GAMING_STATUS_CALENDAR_MIN_CELL = 12;
+const GAMING_STATUS_CALENDAR_MAX_CELL = 20;
+
+const GAMING_STATUS_CALENDAR_PLATFORMS = {
+  Xbox: "rgb(11, 124, 16)", PlayStation: "rgb(0, 48, 135)", Nintendo: "rgb(230, 0, 18)", PC: "rgb(2, 173, 239)",
+};
+const GAMING_STATUS_CALENDAR_OTHER = "rgb(128, 128, 128)";
+const GAMING_STATUS_CALENDAR_COLOR_BY = [["hours", "Hours (One Color)"], ["platform", "Platform"], ["game", "Game"], ["player", "Player"]];
+
+function gamingStatusCalendarColorBy(config) {
+  return GAMING_STATUS_CALENDAR_COLOR_BY.some(([key]) => key === config.color_by) ? config.color_by : "hours";
+}
+
+// The palette in use. "native" is the platforms' own colors, or the games'
+// artwork colors. Players have neither.
+function gamingStatusCalendarPalette(config) {
+  const colorBy = gamingStatusCalendarColorBy(config);
+  const palette = config.color_palette || (colorBy === "platform" ? "native" : "vivid");
+  return palette === "native" && colorBy === "player" ? "vivid" : palette;
+}
+
+// Platform and artwork colors can be close to the card's background. Some of
+// the theme's text color lightens them on a dark theme, and darkens them on a
+// light one.
+function gamingStatusCalendarVisible(color) {
+  return `color-mix(in oklab, ${color} 78%, var(--primary-text-color, #ddd))`;
+}
+
+function gamingStatusCalendarColor(config) {
+  return gamingStatusParseCustomColors(config.color)[0] || "var(--primary-color,#03a9f4)";
+}
+
+function gamingStatusHoursMinutes(seconds) {
+  const minutes = Math.round(seconds / 60);
+  const h = Math.floor(minutes / 60), m = minutes % 60;
+  return h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+}
+
+class GamingStatusCalendarCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    // Asks for a year of days rather than a year of months.
+    this._daily = true;
+    this._day = null;
+  }
+
+  static getConfigElement() { return document.createElement("gaming-status-calendar-editor"); }
+
+  static getStubConfig() {
+    return { title: "", mode: "all", single_entity: "", selected_entities: "", entities_pattern: GAMING_STATUS_DEFAULT_ENTITIES_PATTERN };
+  }
+
+  setConfig(config) {
+    this.config = {
+      title: "",
+      mode: "all",
+      rolling: false,
+      show_period_arrows: true,
+      show_summary: true,
+      show_player_picker: false,
+      entities_pattern: GAMING_STATUS_DEFAULT_ENTITIES_PATTERN,
+      ...config,
+      window: "year",
+    };
+    this._lastHash = null;
+    this._lastDataHash = null;
+    this._day = null;
+    this._pickedPlayer = "";
+    gamingStatusResetView(this);
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this.config) return;
+    const entityIds = gamingStatusLeaderboardEntityIds(hass, this.config).slice().sort();
+    const hash = [gamingStatusEntityHash(hass, entityIds), gamingStatusWindowHash(this), gamingStatusTodayKey(hass)].join("|");
+    if (this._lastHash === hash) return;
+    this._lastHash = hash;
+    this._update(entityIds);
+  }
+
+  _ensureShell() {
+    if (!this._contentEl) {
+      this.shadowRoot.innerHTML = `
+        <style>
+          rect[data-day] { cursor: pointer; outline: none; }
+          rect[data-day]:hover, rect[data-day]:focus-visible { stroke: var(--primary-text-color, #ddd); stroke-width: 1.5; }
+          rect[data-day][aria-selected="true"] { stroke: var(--primary-text-color, #ddd); stroke-width: 2; }
+          text { font-family: var(--primary-font-family, sans-serif); fill: var(--secondary-text-color, #888); font-size: 12px; }
+          .foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 20px; margin-top: 10px; font-size: 13px; color: var(--secondary-text-color, #888); }
+          .foot b { font-weight: 500; color: var(--primary-text-color, #ddd); }
+          .groups { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 10px; }
+          .groups button { display: flex; align-items: center; gap: 6px; border: 0; padding: 4px 0; background: transparent; color: var(--primary-text-color, #ddd); font: inherit; font-size: 13px; cursor: pointer; }
+          .groups button[aria-pressed="true"] { text-decoration: underline; }
+          .groups i { width: 12px; height: 12px; border-radius: 2px; }
+          .stats { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+          .legend { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+          .legend i { width: 12px; height: 12px; border-radius: 2px; }
+          .day { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--divider-color, rgba(128,128,128,0.4)); color: var(--primary-text-color, #ddd); }
+          .day-head { display: flex; align-items: center; font-size: 15px; font-weight: 500; }
+          .day-head span { flex: 1; }
+          .day-head button { border: 0; background: transparent; color: var(--secondary-text-color, #888); font-size: 20px; line-height: 32px; width: 36px; height: 32px; cursor: pointer; }
+          .rows { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); column-gap: 32px; }
+          .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 6px 0; font-size: 14px; }
+          .row small { grid-column: 1 / -1; font-size: 12px; color: var(--secondary-text-color, #888); }
+          .row div:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        </style>
+        <ha-card style="padding: 16px; border-radius: var(--ha-card-border-radius, 12px); background: var(--ha-card-background, var(--card-background-color, #1e1e1e));">
+          <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0 12px;">
+          <div id="title" style="font-size: 20px; font-weight: 400; letter-spacing: -0.012em; line-height: 32px; color: var(--ha-card-header-color, var(--primary-text-color)); padding-bottom: 12px;"></div>
+          <select id="player" aria-label="Player" style="display: none; margin: 0 0 12px auto; max-width: 100%; height: 32px; padding: 0 8px; font: inherit; font-size: 14px; color: var(--primary-text-color); background: var(--secondary-background-color, transparent); border: 1px solid var(--divider-color, rgba(128,128,128,0.4)); border-radius: 6px;"></select>
+          </div>
+          <div id="content"></div>
+          <div id="day" aria-live="polite"></div>
+        </ha-card>
+        <div id="tooltip" style="position:fixed;pointer-events:none;background:rgba(20,20,20,0.92);color:#fff;padding:5px 9px;border-radius:4px;font-size:12px;white-space:nowrap;display:none;z-index:9999;box-shadow:0 2px 6px rgba(0,0,0,0.4);"></div>`;
+      this._titleEl = this.shadowRoot.getElementById("title");
+      this._contentEl = this.shadowRoot.getElementById("content");
+      this._dayEl = this.shadowRoot.getElementById("day");
+      this._playerEl = this.shadowRoot.getElementById("player");
+      this._playerEl.addEventListener("change", () => {
+        this._pickedPlayer = this._playerEl.value;
+        this._lastHash = null;
+        this.hass = this._hass;
+      });
+      this._tooltipEl = this.shadowRoot.getElementById("tooltip");
+      this._ro = gamingStatusWireResize(this._contentEl, gamingStatusRerenderer(this));
+    }
+    this._titleEl.textContent = this.config.title || "";
+    this._titleEl.style.display = this.config.title ? "block" : "none";
+  }
+
+  _update(entityIds) {
+    this._ensureShell();
+    this._entityIds = entityIds;
+    const data = gamingStatusHistoryToDraw(this, "year", entityIds, this._contentEl);
+    if (!data) return;
+    this._syncPlayers(Object.keys(data.players));
+    const shown = this._pickedPlayer ? [[this._pickedPlayer, data.players[this._pickedPlayer]]] : Object.entries(data.players);
+
+    const colorBy = gamingStatusCalendarColorBy(this.config);
+    const most = (totals) => (Object.entries(totals).sort((a, b) => b[1] - a[1])[0] || [""])[0];
+    const days = new Map();
+    const groupTotals = {};
+    data.bars.forEach((bar, i) => {
+      const games = {}, platforms = {}, players = {}, list = [];
+      let seconds = 0;
+      for (const [id, player] of shown) {
+        for (const [name, s] of Object.entries(player.bars[i] || {})) {
+          list.push({ entity_id: id, game: name, seconds: s });
+          games[name] = (games[name] || 0) + s;
+          players[id] = (players[id] || 0) + s;
+          seconds += s;
+        }
+        for (const [name, s] of Object.entries((player.platform_bars || [])[i] || {})) {
+          platforms[name] = (platforms[name] || 0) + s;
+        }
+      }
+      // One square has one color, so the most played that day decides it.
+      const totals = { platform: platforms, game: games, player: players }[colorBy] || {};
+      for (const [name, s] of Object.entries(totals)) groupTotals[name] = (groupTotals[name] || 0) + s;
+      days.set(bar.start, { seconds, top: most(games), games: Object.keys(games).length, group: most(totals), list });
+    });
+    let groups;
+    if (colorBy === "player") {
+      // Colored by everyone's totals, so picking one player keeps their color.
+      const everyone = Object.fromEntries(Object.entries(data.players).map(([id, player]) =>
+        [id, player.bars.reduce((sum, bar) => sum + Object.values(bar).reduce((a, b) => a + b, 0), 0)]));
+      groups = this._groups(colorBy, everyone, {}).filter(g => groupTotals[g.name] > 0);
+    } else {
+      groups = this._groups(colorBy, groupTotals, data.game_colors || {});
+    }
+    if (this._day && !days.has(this._day)) this._day = null;
+    const key = JSON.stringify([data.start, [...days], groups]);
+    if (this._lastDataHash !== key || !this._contentEl.hasChildNodes()) {
+      this._lastDataHash = key;
+      this._renderChart(data.start, days, groups);
+      this._loadDay();
+    }
+  }
+
+  _playerName(entityId) {
+    const state = this._hass.states[entityId];
+    return state ? gamingStatusCleanPlayerName(state.attributes.friendly_name || entityId) : entityId;
+  }
+
+  // The list for picking one of the card's players, or all of them.
+  _syncPlayers(ids) {
+    const on = (this.config.show_player_picker === true || this.config.show_player_picker === "true") && ids.length > 1;
+    if (!on || !ids.includes(this._pickedPlayer)) this._pickedPlayer = "";
+    this._playerEl.style.display = on ? "" : "none";
+    if (!on) return;
+    const players = ids.map(id => [id, this._playerName(id)]).sort((a, b) => a[1].localeCompare(b[1]));
+    const html = [["", "All"], ...players].map(([id, name]) => `<option value="${gamingStatusEscapeHTML(id)}">${gamingStatusEscapeHTML(name)}</option>`).join("");
+    if (this._playerHTML !== html) this._playerEl.innerHTML = this._playerHTML = html;
+    this._playerEl.value = this._pickedPlayer;
+  }
+
+  // What the colors stand for, most played first: [{name, label, color}].
+  _groups(colorBy, totals, gameColors) {
+    if (colorBy === "hours") return [];
+    const palette = gamingStatusCalendarPalette(this.config);
+    const colors = palette === "native" ? null : gamingStatusResolvePalette({ ...this.config, color_palette: palette });
+    let names = Object.keys(totals).filter(name => totals[name] > 0).sort((a, b) => totals[b] - totals[a]);
+    // The platforms keep their colors no matter which is played most.
+    if (colorBy === "platform") names = Object.keys(GAMING_STATUS_CALENDAR_PLATFORMS).filter(name => names.includes(name));
+    if (colorBy === "game") names = names.slice(0, parseInt(this.config.max_games) || 6);
+    return names.map((name, i) => {
+      let color;
+      if (colors) {
+        color = colors[(colorBy === "platform" ? Object.keys(GAMING_STATUS_CALENDAR_PLATFORMS).indexOf(name) : i) % colors.length];
+      } else {
+        const own = colorBy === "platform" ? GAMING_STATUS_CALENDAR_PLATFORMS[name] : gamingStatusParseGameColor(gameColors[name]);
+        color = gamingStatusCalendarVisible(own || GAMING_STATUS_CALENDAR_OTHER);
+      }
+      return { name, color, label: colorBy === "player" ? this._playerName(name) : name };
+    });
+  }
+
+  _date(key) {
+    const [y, m, d] = key.split("-").map(Number);
+    return new Date(y, m - 1, d);
+  }
+
+  _dateText(key, options) {
+    return this._date(key).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", ...options });
+  }
+
+  _renderChart(start, days, groups) {
+    this._lastRenderArgs = [start, days, groups];
+    const width = gamingStatusChartWidth(this);
+    if (!width) return;
+
+    const first = this._date(start);
+    const months = Array.from({ length: 12 }, (_, i) => new Date(first.getFullYear(), first.getMonth() + i, 1));
+    const left = 30, top = 18, rowGap = 12;
+    // As few rows of months as fit with squares that are big enough. The
+    // most weeks that 12, 6, 4, or 3 months can touch are 54, 28, 19, and 15.
+    const layouts = [[1, 54], [2, 28], [3, 19], [4, 15]];
+    const [rows, columns] = layouts.find(([, c]) => (width - left) / c >= GAMING_STATUS_CALENDAR_MIN_CELL) || layouts[3];
+    const cell = Math.min(GAMING_STATUS_CALENDAR_MAX_CELL, (width - left) / columns);
+    const gap = cell > 14 ? 3 : 2;
+    const size = cell - gap;
+    const single = gamingStatusCalendarColorBy(this.config) === "hours";
+    const color = gamingStatusEscapeHTML(single ? gamingStatusCalendarColor(this.config) : GAMING_STATUS_CALENDAR_OTHER);
+    const groupColors = new Map(groups.map(g => [g.name, gamingStatusEscapeHTML(g.color)]));
+    const rowHeight = top + cell * 7 + rowGap;
+    const pad = (n) => String(n).padStart(2, "0");
+    const weekday = (n) => new Date(2023, 0, 1 + n).toLocaleDateString(undefined, { weekday: "short" });
+
+    let svg = `<svg width="${width}" height="${(rowHeight * rows - rowGap).toFixed(1)}" style="display:block;overflow:visible;" role="grid" aria-label="Hours played each day">`;
+    const perRow = 12 / rows;
+    for (let r = 0; r < rows; r++) {
+      const y0 = r * rowHeight + top;
+      for (const n of [1, 3, 5]) {
+        svg += `<text x="0" y="${(y0 + cell * n + size / 2 + 4).toFixed(1)}">${gamingStatusEscapeHTML(weekday(n))}</text>`;
+      }
+      let index = months[r * perRow].getDay();
+      for (const month of months.slice(r * perRow, (r + 1) * perRow)) {
+        const y = month.getFullYear(), m = month.getMonth();
+        // Above the first full week, so it never sits over the month before.
+        svg += `<text x="${(left + Math.ceil(index / 7) * cell).toFixed(1)}" y="${y0 - 6}">${gamingStatusEscapeHTML(month.toLocaleDateString(undefined, { month: "short" }))}</text>`;
+        const last = new Date(y, m + 1, 0).getDate();
+        for (let d = 1; d <= last; d++, index++) {
+          const key = `${y}-${pad(m + 1)}-${pad(d)}`;
+          const day = days.get(key);
+          const x = left + Math.floor(index / 7) * cell, cy = y0 + (index % 7) * cell;
+          const box = `x="${x.toFixed(1)}" y="${cy.toFixed(1)}" width="${size.toFixed(1)}" height="${size.toFixed(1)}" rx="${Math.min(3, size / 5).toFixed(1)}"`;
+          if (!day) {
+            // Still to come.
+            svg += `<rect ${box} fill="none" stroke="${GAMING_STATUS_CALENDAR_EMPTY}"/>`;
+            continue;
+          }
+          const level = day.seconds > 0 ? GAMING_STATUS_CALENDAR_LEVELS.filter(h => day.seconds >= h * 3600).length - 1 : -1;
+          const group = level < 0 ? "" : groupColors.has(day.group) ? day.group : "other";
+          const fill = level < 0 ? `fill="${GAMING_STATUS_CALENDAR_EMPTY}"`
+            : `style="fill:${groupColors.get(group) || color}" fill-opacity="${GAMING_STATUS_CALENDAR_OPACITY[level]}"`;
+          const text = `${this._dateText(key)}: ${day.seconds > 0 ? gamingStatusHoursMinutes(day.seconds) : "nothing played"}`;
+          svg += `<rect ${box} ${fill} data-day="${key}" data-group="${gamingStatusEscapeHTML(group)}" role="gridcell" tabindex="-1" aria-label="${gamingStatusEscapeHTML(text)}"/>`;
+        }
+      }
+    }
+    svg += "</svg>";
+    this._contentEl.innerHTML = svg + this._groupsHTML(days, groups) + this._footHTML(days, color);
+    this._wireGroups();
+
+    gamingStatusWireTooltip(this._contentEl, this._tooltipEl, "rect[data-day]", (el) => {
+      const day = days.get(el.dataset.day);
+      const more = day.games > 1 ? ` + ${day.games - 1} more` : "";
+      return el.getAttribute("aria-label") + (day.top ? ` \u2013 ${day.top}${more}` : "");
+    });
+    const svgEl = this._contentEl.querySelector("svg");
+    svgEl.addEventListener("click", (ev) => {
+      const key = ev.target.dataset && ev.target.dataset.day;
+      if (key) this._select(key === this._day ? null : key);
+    });
+    svgEl.addEventListener("keydown", (ev) => {
+      const key = ev.target.dataset && ev.target.dataset.day;
+      if (!key) return;
+      const step = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 }[ev.key];
+      if (step) {
+        const cells = [...svgEl.querySelectorAll("rect[data-day]")];
+        const next = cells[cells.indexOf(ev.target) + step];
+        if (next) {
+          ev.target.tabIndex = -1;
+          next.tabIndex = 0;
+          next.focus();
+        }
+      } else if (ev.key === "Enter" || ev.key === " ") {
+        this._select(key === this._day ? null : key);
+      } else {
+        return;
+      }
+      ev.preventDefault();
+    });
+    this._markDay();
+  }
+
+  _groupsHTML(days, groups) {
+    if (!groups.length) return "";
+    const known = new Set(groups.map(g => g.name));
+    const items = groups.slice();
+    if ([...days.values()].some(d => d.seconds > 0 && !known.has(d.group))) {
+      items.push({ name: "other", label: "Other", color: GAMING_STATUS_CALENDAR_OTHER });
+    }
+    const esc = gamingStatusEscapeHTML;
+    return `<div class="groups">${items.map(g => `<button type="button" data-name="${esc(g.name)}" aria-pressed="false"><i style="background:${esc(g.color)}"></i>${esc(g.label)}</button>`).join("")}</div>`;
+  }
+
+  // Pointing at a name in the legend, or selecting it, fades the other days.
+  _wireGroups() {
+    const buttons = [...this._contentEl.querySelectorAll(".groups button")];
+    let picked = null;
+    const show = (name) => {
+      for (const el of this._contentEl.querySelectorAll("rect[data-day]")) {
+        el.style.opacity = name === null || el.dataset.group === name ? "" : "0.15";
+      }
+      for (const b of buttons) b.setAttribute("aria-pressed", String(b.dataset.name === picked));
+    };
+    for (const button of buttons) {
+      const name = button.dataset.name;
+      button.addEventListener("click", () => { picked = picked === name ? null : name; show(picked); });
+      button.addEventListener("mouseenter", () => { if (picked === null) show(name); });
+      button.addEventListener("mouseleave", () => { if (picked === null) show(null); });
+    }
+  }
+
+  _footHTML(days, color) {
+    let html = "";
+    if (this.config.show_summary !== false && this.config.show_summary !== "false") {
+      let total = 0, played = 0, streak = 0, longest = 0, busiest = null;
+      for (const [key, day] of days) {
+        streak = day.seconds > 0 ? streak + 1 : 0;
+        longest = Math.max(longest, streak);
+        if (!(day.seconds > 0)) continue;
+        total += day.seconds;
+        played++;
+        if (!busiest || day.seconds > busiest.seconds) busiest = { key, seconds: day.seconds };
+      }
+      const count = (n) => `<b>${n}</b> ${n === 1 ? "day" : "days"}`;
+      const stats = [`Total <b>${gamingStatusHoursMinutes(total)}</b>`, `Played on ${count(played)}`, `Longest streak ${count(longest)}`];
+      if (busiest) {
+        stats.push(`Busiest <b>${gamingStatusEscapeHTML(this._dateText(busiest.key, { weekday: undefined }))}</b> (${gamingStatusHoursMinutes(busiest.seconds)})`);
+      }
+      html += `<div class="stats">${stats.map(s => `<span>${s}</span>`).join("")}</div>`;
+    }
+    const shades = GAMING_STATUS_CALENDAR_OPACITY.map(o => `<i style="background:${color};opacity:${o}"></i>`).join("");
+    return `<div class="foot">${html}<div class="legend">0h <i style="background:${GAMING_STATUS_CALENDAR_EMPTY}"></i>${shades} ${GAMING_STATUS_CALENDAR_LEVELS[3]}h+</div></div>`;
+  }
+
+  _markDay() {
+    const cells = [...this._contentEl.querySelectorAll("rect[data-day]")];
+    for (const el of cells) el.setAttribute("aria-selected", String(el.dataset.day === this._day));
+    const stop = cells.find(el => el.dataset.day === this._day) || cells[cells.length - 1];
+    if (stop) stop.tabIndex = 0;
+  }
+
+  _select(day) {
+    this._day = day;
+    this._sessions = null;
+    this._markDay();
+    this._loadDay();
+  }
+
+  // Lists the selected day's sessions below the calendar.
+  _loadDay() {
+    const day = this._day;
+    if (!day) {
+      this._dayEl.innerHTML = "";
+      return;
+    }
+    this._renderDay();
+    // The public page has each day's games, but not its sessions.
+    if (this._hass.readOnly) return;
+    const settle = (result) => {
+      if (this._day !== day) return;
+      if (result.sessions || !this._sessions) this._sessions = result.sessions || "error";
+      this._renderDay();
+    };
+    this._hass.callWS({ type: "gaming_status/play_sessions", day, entity_ids: this._entityIds })
+      .then(answer => settle(answer), () => settle({}));
+  }
+
+  _renderDay() {
+    const esc = gamingStatusEscapeHTML;
+    const info = this._lastRenderArgs[1].get(this._day);
+    const zone = gamingStatusTimeZone(this._hass);
+    const time = (iso) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", ...(zone ? { timeZone: zone } : {}) });
+    const several = Object.keys(this._history.data.players).length > 1 && !this._pickedPlayer;
+    const row = (game, seconds, details) => `<div class="row"><div>${esc(game)}</div><div>${gamingStatusHoursMinutes(seconds)}</div><small>${esc(details.filter(Boolean).join(" \u00b7 "))}</small></div>`;
+    const nameOf = (id) => several ? this._playerName(id) : "";
+    const played = info ? info.list.filter(g => g.seconds > 0) : [];
+    let body = "";
+    if (this._hass.readOnly) {
+      body = played.sort((a, b) => b.seconds - a.seconds).map(g => row(g.game, g.seconds, [nameOf(g.entity_id)])).join("")
+        || `<div class="row"><small>Nothing played.</small></div>`;
+    } else if (this._sessions === "error") {
+      body = `<div class="row"><small>Couldn't load this day's sessions.</small></div>`;
+    } else if (!this._sessions) {
+      body = `<div class="row"><small>Loading\u2026</small></div>`;
+    } else {
+      const sessions = this._sessions.filter(s => !this._pickedPlayer || s.entity_id === this._pickedPlayer);
+      body = sessions.map(s => row(s.game, s.seconds, [nameOf(s.entity_id), s.platform, `${time(s.start)} \u2013 ${time(s.end)}`])).join("");
+      // A session is saved when it ends, so one still going on is only in
+      // the day's total.
+      if (this._day === gamingStatusTodayKey(this._hass)) {
+        const key = (id, game) => `${id}|${game.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")}`;
+        const saved = {};
+        for (const s of sessions) saved[key(s.entity_id, s.game)] = (saved[key(s.entity_id, s.game)] || 0) + s.seconds;
+        for (const g of played) {
+          const more = g.seconds - (saved[key(g.entity_id, g.game)] || 0);
+          if (more >= 60) body += row(g.game, more, [nameOf(g.entity_id), "Not finished yet"]);
+        }
+      }
+      body = body || `<div class="row"><small>No sessions.</small></div>`;
+    }
+    const total = info && info.seconds > 0 ? ` \u00b7 ${gamingStatusHoursMinutes(info.seconds)}` : "";
+    const title = this._dateText(this._day, { weekday: "long", month: "long", year: "numeric" });
+    this._dayEl.innerHTML = `<div class="day"><div class="day-head"><span>${esc(title + total)}</span><button type="button" aria-label="Close">\u00d7</button></div><div class="rows">${body}</div></div>`;
+    this._dayEl.querySelector("button").addEventListener("click", () => this._select(null));
+  }
+
+  getCardSize() { return 4; }
+}
+
+class GamingStatusCalendarEditor extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: "open" }); }
+
+  setConfig(config) {
+    this._config = { ...config };
+    this.render();
+  }
+
+  set hass(hass) {
+    const firstLoad = !this._hass;
+    this._hass = hass;
+    if (firstLoad) this.render();
+  }
+
+  _save(config) {
+    this._config = config;
+    this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
+  }
+
+  render() {
+    if (!this._hass || !this._config) return;
+    const esc = gamingStatusEscapeHTML;
+    const players = gamingStatusGetPlayerEntities(this._hass, this._config.entities_pattern || GAMING_STATUS_DEFAULT_ENTITIES_PATTERN);
+    const defaulted = gamingStatusDefaultSingleEntity(this._config, players);
+    if (defaulted) this._save(defaulted);
+    const c = this._config;
+    const mode = c.mode || "all";
+    const colorBy = gamingStatusCalendarColorBy(c), palette = gamingStatusCalendarPalette(c);
+    const onOff = (field, fallback) => gamingStatusPickerOptionsHTML({ [field]: c[field] === undefined ? fallback : c[field] }, field);
+    this.shadowRoot.innerHTML = `
+      <style>
+        .container { display: flex; flex-direction: column; gap: 15px; color: var(--primary-text-color); }
+        select, input { width: 100%; padding: 8px; background: var(--secondary-background-color); color: var(--primary-text-color); border: 1px solid var(--divider-color); border-radius: 4px; box-sizing: border-box; }
+        label { display: flex; flex-direction: column; gap: 5px; font-weight: 600; }
+        .helper-text { font-size: 12px; font-weight: normal; color: var(--secondary-text-color); margin-top: 2px; }
+      </style>
+      <div class="container">
+        <label>Card Title (Optional)<input type="text" data-field="title" value="${esc(c.title || "")}"></label>
+        <label>Player Filter
+          <select data-field="mode">
+            ${[["all", "All Tracked Players"], ["single", "Single Player"], ["selected", "Selected Players"]].map(([v, t]) => `<option value="${v}" ${mode === v ? "selected" : ""}>${t}</option>`).join("")}
+          </select>
+        </label>
+        ${mode === "single" ? `<label>Select Player<select data-field="single_entity">${gamingStatusPlayerOptionsHTML(players, c.single_entity, esc)}</select></label>` : ""}
+        ${mode === "selected" ? `<label>Selected Entities<input type="text" data-field="selected_entities" value="${esc(c.selected_entities || "")}" placeholder="player1, player2, player3"><span class="helper-text">Comma-separated player names (or full entity IDs) to combine.</span></label>` : ""}
+        ${mode === "single" ? "" : `<label>Player Picker<select data-field="show_player_picker">${onOff("show_player_picker", false)}</select><span class="helper-text">Show a list on the card for picking one player or all of them. Each viewer's choice affects only their own screen, and resets when the page is reloaded.</span></label>`}
+        <label>Rolling<select data-field="rolling">${onOff("rolling", false)}</select><span class="helper-text">On: the past 12 months, including this one. Off: since January 1.</span></label>
+        <label>Period Arrows<select data-field="show_period_arrows">${onOff("show_period_arrows", true)}</select><span class="helper-text">Show arrows for going back to earlier years. They aren't shown on the public page.</span></label>
+        <label>Summary<select data-field="show_summary">${onOff("show_summary", true)}</select><span class="helper-text">Total time, days played, longest streak, and busiest day.</span></label>
+        <label>Color By<select data-field="color_by">${GAMING_STATUS_CALENDAR_COLOR_BY.map(([v, t]) => `<option value="${v}" ${colorBy === v ? "selected" : ""}>${t}</option>`).join("")}</select><span class="helper-text">Each day takes the color of what was played most that day. The shade always shows the hours.</span></label>
+        ${colorBy === "hours"
+          ? `<label>Color (Optional)<input type="text" data-field="color" value="${esc(c.color || "")}" placeholder="#38B000"><span class="helper-text">Uses your theme's main color if empty.</span></label>`
+          : `<label>Color Palette<select data-field="color_palette">${colorBy === "platform" ? `<option value="native" ${palette === "native" ? "selected" : ""}>Platform Colors (Default)</option>` : ""}${colorBy === "game" && (palette === "native" || gamingStatusIsColorExtractionEnabled(this._hass)) ? `<option value="native" ${palette === "native" ? "selected" : ""}>Game Artwork Colors</option>` : ""}${gamingStatusPaletteOptionsHTML(palette)}</select></label>`}
+        ${colorBy !== "hours" && palette === "custom" ? `<label>Custom Colors<input type="text" data-field="custom_colors" value="${esc(c.custom_colors || "")}" placeholder="#FFBE0B, rgb(58,134,255)"><span class="helper-text">${colorBy === "platform" ? "Colors in order: Xbox, PlayStation, Nintendo, and PC." : "Comma-separated, most played first."}</span></label>` : ""}
+        ${colorBy === "game" ? `<label>Games With Their Own Color<input type="number" min="1" max="10" data-field="max_games" value="${esc(String(parseInt(c.max_games) || 6))}"><span class="helper-text">The most played games of the year. Other games are gray.</span></label>` : ""}
+      </div>`;
+    this.shadowRoot.querySelectorAll("[data-field]").forEach(el => el.addEventListener("change", () => {
+      const field = el.dataset.field;
+      const value = ["rolling", "show_period_arrows", "show_summary", "show_player_picker"].includes(field) ? el.value === "true" : el.value;
+      const next = { ...this._config, [field]: value };
+      // Each has its own default, and "native" means something else in each.
+      if (field === "color_by") delete next.color_palette;
+      this._save(next);
+      this.render();
+    }));
+  }
+}
+
+// ====================================================================
 // REGISTRATION
 // ====================================================================
 
@@ -9443,6 +9973,10 @@ gamingStatusDefine("gaming-status-library-editor", GamingStatusLibraryEditor);
 gamingStatusDefine("gaming-status-gamercard-card", GamingStatusGamercardCard);
 gamingStatusDefine("gaming-status-gamercard-editor", GamingStatusGamercardEditor);
 
+// Card 16
+gamingStatusDefine("gaming-status-calendar-card", GamingStatusCalendarCard);
+gamingStatusDefine("gaming-status-calendar-editor", GamingStatusCalendarEditor);
+
 // Card 3 (merged: Weekly Hours + Weekly Games)
 gamingStatusDefine("gaming-status-weekly-activity-card", GamingStatusWeeklyActivityCard);
 gamingStatusDefine("gaming-status-weekly-activity-editor", GamingStatusWeeklyActivityEditor);
@@ -9493,6 +10027,13 @@ gamingStatusAddCustomCard({
   name: "Gaming Status - Leaderboard",
   preview: true,
   description: "A dynamic standalone bar graph ranking the top players across chosen metrics."
+});
+
+gamingStatusAddCustomCard({
+  type: "gaming-status-calendar-card",
+  name: "Gaming Status - Year Calendar",
+  preview: true,
+  description: "A year of days shaded by hours played. Select a day to see its sessions."
 });
 
 gamingStatusAddCustomCard({
