@@ -2,7 +2,7 @@
 
 A collection of beautiful, highly customizable dashboard cards designed specifically to work with the **[Gaming Status Integration](https://github.com/adamjthompson/Gaming-Status)**.
 
-This plugin includes twelve unique cards to visualize (and manage) your squad's gaming habits: a clean **List Card**, a dynamic CSS-animated **Slideshow Card**, a **Weekly Activity Card** stacked by player or by game, a platform **Platforms Card**, a **Leaderboard Card**, a **Recent Activity Card** covering both play sessions and achievement/trophy unlocks (as a table or an icon grid), a **Game Management Card** for cleaning up mislabeled or unwanted history, a **PlayStation Trophies Card**, a **Completion Tracker Card** for 100%-complete or near-complete games, a **Stats Card**, a **Library Card**, and an Exophase-style **Gamercard**.
+This plugin includes thirteen unique cards to visualize (and manage) your squad's gaming habits: a clean **List Card**, a dynamic CSS-animated **Slideshow Card**, a **Weekly Activity Card** stacked by player or by game, a platform **Platforms Card**, a **Leaderboard Card**, a **Recent Activity Card** covering both play sessions and achievement/trophy unlocks (as a table or an icon grid), a **Game Management Card** for cleaning up mislabeled or unwanted history, a **PlayStation Trophies Card**, a **Completion Tracker Card** for 100%-complete or near-complete games, a **Stats Card**, a **Library Card**, and an Exophase-style **Gamercard**.
 
 **Best of all: Zero YAML required.** All cards feature a complete visual UI editor right inside Home Assistant!
 
@@ -29,7 +29,7 @@ Select the button below (requires My Home Assistant configured) to open the down
 
 ## The Cards
 
-When you edit a dashboard and select **Add Card**, you will now see twelve new options at the bottom of your card picker.
+When you edit a dashboard and select **Add Card**, you will now see thirteen new options at the bottom of your card picker.
 
 ### 1. Gaming Status - List
 A clean, native-feeling list of your tracked gamers. It dynamically tints the card backgrounds based on the active platform and gracefully handles offline states.
@@ -318,6 +318,27 @@ Hovering an achievement/trophy icon (when enabled) shows a tooltip with its name
 
 ---
 
+### 13. Gaming Status - Year Calendar
+A year of days, shaded by hours played. Point at a day for its hours and top game, or select it to list its sessions below. On narrow cards, the year splits into rows of months so the squares stay big enough to tap. *Requires Gaming Status 2026.12.14 or later, which reads it from its permanent [play history](https://adamjthompson.github.io/Gaming-Status/reference/play-history/).*
+
+**UI Configuration Options:**
+* **Card Title:** Optional title displayed above the calendar.
+* **Player Filter:** Show all tracked players, a single selected player, or a custom subset of players, combined into one calendar.
+* **Player Picker:** Show a list on the card for picking one of its players, or **All**. A viewer's choice changes only their own screen, and resets when the page is reloaded. Off by default, and not offered for a single player.
+* **Rolling:** On for the past 12 months, including this one. Off to start on January 1. Off by default.
+* **Period Arrows:** Show arrows for going back to earlier years. On by default, but not shown on the public page.
+* **Summary:** Show the total time, days played, longest streak, and busiest day. On by default.
+* **Color By:** What a day's color stands for. The shade always shows the hours: any play, 1, 2, or 4 hours and up.
+  * **Hours** (default) - one color for every day.
+  * **Platform**, **Game**, or **Player** - each day takes the color of the platform or game played most, or the player who played most, that day. Point at a name in the legend to fade the other days, or select it to keep them faded.
+* **Color** *(Color By: Hours only)*: A CSS color, such as `#38B000`. Uses your theme's main color if empty.
+* **Color Palette** *(Color By: Platform, Game, or Player)*: **Vivid**, **Material**, **Muted**, **Soft**, or **Custom Colors**. Platform also has **Platform Colors** (its default), and Game has **Game Artwork Colors**, which cover only recently played games.
+* **Games With Their Own Color** *(Color By: Game only)*: How many of the year's most played games get a color (default: 6, max: 10). Other games are gray.
+
+On the [public page](https://adamjthompson.github.io/Gaming-Status/configuration/public-page/), selecting a day lists its games and hours, but not when they were played. Friends' players have no play history on your Home Assistant, so they aren't included.
+
+---
+
 ### Older card types
 Some cards were merged into the ones above in earlier releases. Their old types still work, so existing dashboards don't break, but they're hidden from the **Add Card** picker. Each one is the newer card with one option preset. Use the newer card in new dashboards.
 
@@ -467,6 +488,24 @@ color_palette: vivid # Options: vivid (default), material, muted, soft, custom
 custom_colors: " " # Comma-separated colors -- only used when color_palette is 'custom'
 show_gamertags: false # Append each player's real account name (gamertag) next to their name -- player-ranking metrics only
 show_friend_names: false # A friend's player (shared through Gaming Status Server) always has a small friends icon after their name; true also shows the friend's name
+```
+
+**Year Calendar Card:**
+```yaml
+type: custom:gaming-status-calendar-card
+title: Year in Games
+mode: all # Options: all, single, selected
+single_entity: " " # A single sensor ID (used when mode is 'single')
+selected_entities: " " # Comma-separated player names or entity IDs (used when mode is 'selected')
+show_player_picker: false # Set to true to show a list for picking one player or all of them
+rolling: false # true for the past 12 months; false to start on January 1
+show_period_arrows: true # Set to false to hide the arrows for earlier years
+show_summary: true # Set to false to hide the total, days played, longest streak, and busiest day
+color_by: hours # Options: hours, platform, game, player
+color: " " # Any CSS color; blank uses the theme's main color -- only used when color_by is 'hours'
+color_palette: vivid # Options: vivid, material, muted, soft, custom, native (platform colors or game artwork colors) -- not used when color_by is 'hours'
+custom_colors: " " # Comma-separated colors -- only used when color_palette is 'custom'
+max_games: 6 # Games that get their own color -- only used when color_by is 'game'
 ```
 
 **Recent Activity Card:**
