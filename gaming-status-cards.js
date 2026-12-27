@@ -216,9 +216,35 @@ function gamingStatusRollingOptionsHTML(config) {
   return `<option value="true" ${on ? "selected" : ""}>On</option><option value="false" ${on ? "" : "selected"}>Off</option>`;
 }
 
+// Whether a card shows achievements and trophies instead of playtime.
+function gamingStatusShowsAchievements(config) {
+  return config.show === "achievements";
+}
+
+function gamingStatusShowOptionsHTML(config) {
+  const on = gamingStatusShowsAchievements(config);
+  return `<option value="playtime" ${on ? "" : "selected"}>Playtime</option><option value="achievements" ${on ? "selected" : ""}>Achievements</option>`;
+}
+
+const GAMING_STATUS_SHOW_HELP = "Achievements counts the achievements and trophies unlocked. Unlocks without a date aren't included.";
+
+function gamingStatusAchievementCount(n) {
+  return `${n.toLocaleString()} ${n === 1 ? "achievement" : "achievements"}`;
+}
+
+// PlayStation's trophy tiers: label, color, and official image. Other platforms' achievements have none, so a
+// chart stacked by tier leaves them out.
+const GAMING_STATUS_TIERS = {
+  bronze: ["Bronze", "rgb(205, 127, 50)", "https://static.wikia.nocookie.net/playstation/images/6/65/Bronze_trophy.png"],
+  silver: ["Silver", "rgb(192, 192, 192)", "https://static.wikia.nocookie.net/playstation/images/c/c8/Silver_trophy.png"],
+  gold: ["Gold", "rgb(255, 215, 0)", "https://static.wikia.nocookie.net/playstation/images/f/fd/Gold_trophy.png"],
+  platinum: ["Platinum", "rgb(159, 216, 232)", "https://static.wikia.nocookie.net/playstation/images/2/2d/Platinum_trophy.png"],
+};
+
 // Whether a window comes from the play history: everything but this week.
+// Achievements always do.
 function gamingStatusNeedsHistory(card, win) {
-  return GAMING_STATUS_LONG_WINDOWS.includes(win) || gamingStatusBack(card) > 0;
+  return gamingStatusShowsAchievements(card.config) || GAMING_STATUS_LONG_WINDOWS.includes(win) || gamingStatusBack(card) > 0;
 }
 
 function gamingStatusArrowsOn(card) {
@@ -320,13 +346,13 @@ function gamingStatusSyncPicker(card, titleEl, show) {
 
 // Requests in progress, so cards that ask the same thing share one.
 const GAMING_STATUS_HISTORY_REQUESTS = new Map();
-function gamingStatusRequestHistory(hass, range, rolling, back, entityIds, daily) {
-  const key = `${range}|${daily}|${rolling}|${back}|${entityIds.join()}`;
+function gamingStatusRequestHistory(hass, range, rolling, back, entityIds, daily, achievements) {
+  const key = `${range}|${daily}|${achievements}|${rolling}|${back}|${entityIds.join()}`;
   let request = GAMING_STATUS_HISTORY_REQUESTS.get(key);
   if (!request) {
     request = hass.callWS({
       type: "gaming_status/play_history", range, entity_ids: entityIds, ...(rolling ? { rolling } : {}), ...(back ? { back } : {}),
-      ...(daily ? { daily } : {}),
+      ...(daily ? { daily } : {}), ...(achievements ? { achievements } : {}),
     });
     GAMING_STATUS_HISTORY_REQUESTS.set(key, request);
     const done = () => GAMING_STATUS_HISTORY_REQUESTS.delete(key);
@@ -366,7 +392,7 @@ function gamingStatusCardHistory(card, range, entityIds) {
       if (result.data) store.data = result.data;
       refresh();
     };
-    gamingStatusRequestHistory(card._hass, range, rolling, back, entityIds, !!card._daily).then(
+    gamingStatusRequestHistory(card._hass, range, rolling, back, entityIds, !!card._daily, gamingStatusShowsAchievements(card.config)).then(
       data => settle({ data }), error => settle({ error: error || {} }));
   } else if (!store.timer) {
     // Something changed since the answer, such as a session ending. Ask
@@ -380,9 +406,12 @@ function gamingStatusCardHistory(card, range, entityIds) {
 }
 
 // What to show instead of a chart while there's nothing to draw, or "".
-function gamingStatusHistoryMessage(store, daily) {
+function gamingStatusHistoryMessage(store, daily, achievements) {
   if (store.data) return "";
   if (!store.error) return "Loading\u2026";
+  if (achievements && ["unknown_command", "invalid_format"].includes(store.error.code)) {
+    return "Update Gaming Status to 2026.12.14 or later to see achievements here.";
+  }
   // Older versions don't know the command, or refuse a year of days.
   if (daily && ["unknown_command", "invalid_format"].includes(store.error.code)) {
     return "Update Gaming Status to 2026.12.14 or later to see this card.";
@@ -412,7 +441,7 @@ function gamingStatusHistoryToDraw(card, win, entityIds, contentEl) {
     contentEl.style.opacity = "0.5";
     return null;
   }
-  const message = gamingStatusHistoryMessage(store, card._daily);
+  const message = gamingStatusHistoryMessage(store, card._daily, gamingStatusShowsAchievements(card.config));
   if (message) gamingStatusShowMessage(card, contentEl, message);
   gamingStatusSyncArrows(card, contentEl, store.data);
   return message ? null : store.data;
@@ -1133,6 +1162,31 @@ const GAMING_STATUS_PLATFORM_TINTS = {
   custom: "100, 50, 100",
   discord: "88, 101, 242",
 };
+
+// The Library card's tab colors: Epic #0f4840, Ubisoft #0070FF, GOG #86328A.
+const GAMING_STATUS_LIBRARY_TINTS = { ...GAMING_STATUS_PLATFORM_TINTS, epic: "15, 72, 64", ubisoft: "0, 112, 255", gog: "134, 50, 138" };
+
+// The platforms that have achievements, in the same colors as their icons.
+const GAMING_STATUS_ACHIEVEMENT_PLATFORMS = Object.fromEntries([
+  ["Xbox", "xbox"], ["PlayStation", "playstation"], ["Steam", "steam"], ["Epic Games", "epic"], ["Ubisoft", "ubisoft"], ["GOG", "gog"],
+].map(([label, key]) => [label, `rgb(${GAMING_STATUS_LIBRARY_TINTS[key]})`]));
+
+// An achievement's icon: its own artwork, or a trophy on its platform's color
+// if it has none. For PlayStation that's the official trophy of its tier. Each
+// part shows only while the ones before it are missing, so removing an image
+// that won't load brings up the next.
+const GAMING_STATUS_TROPHY_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 2C17.1 2 16 3 16 4H8C8 3 6.9 2 6 2H2V11C2 12 3 13 4 13H6.2C6.6 15 7.9 16.7 11 17V19.08C8 19.54 8 22 8 22H16C16 22 16 19.54 13 19.08V17C16.1 16.7 17.4 15 17.8 13H20C21 13 22 12 22 11V2H18M6 11H4V4H6V11M20 11H18V4H20V11Z"/></svg>';
+function gamingStatusTierImageHTML(tier) {
+  const [label, , url] = GAMING_STATUS_TIERS[tier];
+  return `<img class="official" src="${url}" title="${label}" alt="${label}" referrerpolicy="no-referrer">${GAMING_STATUS_TROPHY_SVG}`;
+}
+function gamingStatusUnlockIconHTML(unlock) {
+  const key = gamingStatusLibraryLauncherKey(unlock.platform) || gamingStatusResolvePlatformKey(unlock.platform);
+  const color = key ? `rgb(${GAMING_STATUS_LIBRARY_TINTS[key]})` : GAMING_STATUS_CALENDAR_OTHER;
+  const art = gamingStatusArtUrl(unlock.icon_url);
+  const tier = GAMING_STATUS_TIERS[unlock.tier];
+  return `<div class="art" style="background:${color};fill:${tier ? tier[1] : "#fff"}">${art ? `<img class="own" src="${gamingStatusEscapeHTML(art)}" alt="" loading="lazy">` : ""}${tier ? gamingStatusTierImageHTML(unlock.tier) : GAMING_STATUS_TROPHY_SVG}</div>`;
+}
 
 // Epic Games, Ubisoft, Discord and Playnite logos come from the Gaming Status
 // integration's "gaming-status:" icon set (registered on every Home Assistant
@@ -2577,6 +2631,12 @@ class GamingSlideshowCardEditor extends HTMLElement {
 // what gets stacked (player totals vs per-game totals). Stack By picks
 // which; every other field keeps its original name.
 
+// Platform and trophy tier are only for achievements.
+function gamingStatusStackBy(config) {
+  const choices = gamingStatusShowsAchievements(config) ? ["game", "platform", "tier"] : ["game"];
+  return choices.includes(config.stack_by) ? config.stack_by : "player";
+}
+
 class GamingStatusWeeklyActivityCard extends HTMLElement {
   constructor() {
     super();
@@ -2622,7 +2682,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
       show_gamertags: config.show_gamertags === true,
       entities_pattern: config.entities_pattern || GAMING_STATUS_DEFAULT_ENTITIES_PATTERN,
       window: config.window || "week",
-      stack_by: config.stack_by === "game" ? "game" : "player",
+      stack_by: gamingStatusStackBy(config),
       hide_empty: config.hide_empty === true || config.hide_empty === "true",
       max_games: parseInt(config.max_games) || 6,
     };
@@ -2646,7 +2706,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
     entityIds.sort();
 
     const hash = gamingStatusEntityHash(hass, entityIds)
-      + "|" + this.config.stack_by
+      + "|" + this.config.stack_by + "|" + this.config.show
       + "|" + gamingStatusWindowHash(this)
       + "|" + this.config.max_games
       + "|" + this.config.hide_empty
@@ -2700,20 +2760,24 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
 
     const isCal = gamingStatusIsCalendarWeek(this);
     const days = history ? history.bars.map(b => b.start) : gamingStatusWindowDays(this._hass, isCal);
+    const achievements = gamingStatusShowsAchievements(this.config);
+    // Seconds in an hour, or achievements as they are.
+    const unit = achievements ? 1 : 3600;
+    const barsKey = { platform: "platform_bars", tier: "tier_bars" }[this.config.stack_by] || "bars";
     const playHistoryOf = (id) => history
-      ? Object.fromEntries(days.map((day, i) => [day, history.players[id].bars[i]]))
+      ? Object.fromEntries(days.map((day, i) => [day, (history.players[id][barsKey] || [])[i]]))
       : this._hass.states[id]?.attributes?.play_history || {};
     // A past week's bars are days, labeled like this week's.
     const withLabels = (d, i) => history && history.unit !== "day" ? { ...d, labels: gamingStatusBarLabels(history, i) } : d;
 
-    if (this.config.stack_by === "game") {
+    if (this.config.stack_by !== "player") {
       // Aggregate play_history (seconds -> hours) across all entities, keyed by game.
       const aggregated = {};
       for (const entityId of entityIds) {
         const playHistory = playHistoryOf(entityId);
         for (const day of days) {
           for (const [game, seconds] of Object.entries(playHistory[day] || {})) {
-            const hours = (parseFloat(seconds) || 0) / 3600;
+            const hours = (parseFloat(seconds) || 0) / unit;
             if (hours > 0) {
               if (!aggregated[day]) aggregated[day] = {};
               aggregated[day][game] = (aggregated[day][game] || 0) + hours;
@@ -2729,10 +2793,29 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
           totals[g] = (totals[g] || 0) + h;
         }
       }
-      const groups = Object.entries(totals)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, this.config.max_games)
-        .map(([name, totalHours]) => ({ name, totalHours }));
+      let groups;
+      const fixed = { platform: GAMING_STATUS_ACHIEVEMENT_PLATFORMS, tier: GAMING_STATUS_TIERS }[this.config.stack_by];
+      if (fixed) {
+        // Always in the same order and colors, no matter which has the most.
+        groups = Object.keys(this.config.stack_by === "tier" ? fixed : { ...fixed, ...totals }).filter(name => totals[name] > 0).map(name => {
+          const [label, color] = Array.isArray(fixed[name]) ? fixed[name] : [name, fixed[name] || GAMING_STATUS_CALENDAR_OTHER];
+          return { name, label, color, totalHours: totals[name] };
+        });
+      } else {
+        const ranked = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+        groups = ranked.slice(0, this.config.max_games).map(([name, totalHours]) => ({ name, totalHours }));
+        const rest = ranked.slice(this.config.max_games);
+        if (achievements && rest.length) {
+          // Years of achievements cover many games, so the bars would come
+          // out far too short without the rest.
+          const other = "\u0000other";
+          for (const d of dailyData) {
+            const sum = rest.reduce((n, [name]) => n + (d.groups[name] || 0), 0);
+            if (sum) d.groups[other] = sum;
+          }
+          groups.push({ name: other, label: `Other (${rest.length} ${rest.length === 1 ? "game" : "games"})`, color: GAMING_STATUS_CALENDAR_OTHER, totalHours: rest.reduce((n, [, h]) => n + h, 0) });
+        }
+      }
 
       this._renderIfChanged(dailyData, groups);
     } else {
@@ -2756,7 +2839,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
 
         for (const day of days) {
           const totalSecs = Object.values(playHistory[day] || {}).reduce((s, v) => s + (parseFloat(v) || 0), 0);
-          const h = totalSecs / 3600;
+          const h = totalSecs / unit;
           if (h > 0) playerMap[name].daily[day] = (playerMap[name].daily[day] || 0) + h;
         }
         if (history) {
@@ -2805,14 +2888,17 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
     if (!VW) return;
 
     if (!groups.length || dailyData.every(d => !Object.keys(d.groups).length)) {
-      this._contentEl.innerHTML = `<div style="padding:20px;color:var(--secondary-text-color);font-style:italic;">No game activity found for this period.</div>`;
+      this._contentEl.innerHTML = `<div style="padding:20px;color:var(--secondary-text-color);font-style:italic;">${gamingStatusShowsAchievements(this.config) ? "No achievements" : "No game activity"} found for this period.</div>`;
       return;
     }
 
-    const isPlayerMode = this.config.stack_by !== "game";
+    const isPlayerMode = this.config.stack_by === "player";
+    const achievements = gamingStatusShowsAchievements(this.config);
+    const showTotals = isPlayerMode || achievements;
+    const amount = (h) => achievements ? h.toLocaleString() : `${h.toFixed(2)}h`;
     const dataKey = isPlayerMode ? "player" : "game";
     const palette = gamingStatusResolvePalette(this.config);
-    const colorOf = (i) => palette[i % palette.length];
+    const colorOf = (i) => groups[i].color || palette[i % palette.length];
 
     const padL = 42, padR = 12, padT = 8, padB = 50, areaH = 220;
     const areaW = VW - padL - padR;
@@ -2833,7 +2919,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
       legendH = 28;
     } else {
       const longestCh = groups.length > 0 ? Math.max(...groups.map(g => {
-        const h = isPlayerMode && g.totalHours > 0 ? ` (${g.totalHours.toFixed(2)}h)` : "";
+        const h = showTotals && g.totalHours > 0 ? ` (${amount(g.totalHours)})` : "";
         return ((g.label || g.name) + h).length;
       })) : 10;
       const estItemW = Math.max(80, 17 + longestCh * 7);
@@ -2846,8 +2932,14 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
       ...dailyData.map(d => groups.reduce((s, g) => s + (d.groups[g.name] || 0), 0)),
       0.25
     );
-    const niceMax = this._niceMax(maxDaily);
-    const yTicks = [0, 0.25, 0.5, 0.75, 1].map(f => +(f * niceMax).toFixed(4));
+    let niceMax = this._niceMax(maxDaily);
+    let yTicks = [0, 0.25, 0.5, 0.75, 1].map(f => +(f * niceMax).toFixed(4));
+    if (achievements) {
+      // Whole numbers only.
+      const step = Math.max(1, this._niceMax(maxDaily / 4));
+      yTicks = Array.from({ length: Math.max(2, Math.ceil(maxDaily / step)) + 1 }, (_, i) => i * step);
+      niceMax = yTicks[yTicks.length - 1];
+    }
 
     const n = dailyData.length || 1;
     const slotW = areaW / n;
@@ -2864,7 +2956,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
     for (const tick of yTicks) {
       const y = fy(tick).toFixed(1);
       svg += `<line x1="${padL}" y1="${y}" x2="${VW - padR}" y2="${y}" stroke="rgba(128,128,128,0.15)" stroke-width="1"/>`;
-      const label = tick === 0 ? "0" : tick >= 1 ? `${Math.round(tick)}h` : `${Math.round(tick * 60)}m`;
+      const label = achievements ? tick.toLocaleString() : tick === 0 ? "0" : tick >= 1 ? `${Math.round(tick)}h` : `${Math.round(tick * 60)}m`;
       svg += `<text x="${padL - 5}" y="${(+y + 4).toFixed(1)}" text-anchor="end" font-size="13" fill="var(--primary-text-color,#ddd)">${label}</text>`;
     }
 
@@ -2881,7 +2973,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
         const h = d.groups[groups[gi].name] || 0;
         if (h <= 0) continue;
         const bh = (h / niceMax) * areaH;
-        svg += `<rect x="${bx}" y="${(yBase - bh).toFixed(1)}" width="${bw}" height="${bh.toFixed(1)}" fill="${gamingStatusEscapeHTML(colorOf(gi))}" data-${dataKey}="${this._esc(groups[gi].name)}" data-hours="${h.toFixed(4)}" style="transition:opacity 0.2s ease"/>`;
+        svg += `<rect x="${bx}" y="${(yBase - bh).toFixed(1)}" width="${bw}" height="${bh.toFixed(1)}" fill="${gamingStatusEscapeHTML(colorOf(gi))}" data-${dataKey}="${this._esc(groups[gi].name)}" ${achievements ? `data-label="${this._esc(groups[gi].label || groups[gi].name)}" ` : ""}data-hours="${h.toFixed(4)}" style="transition:opacity 0.2s ease"/>`;
         yBase -= bh;
       }
 
@@ -2903,7 +2995,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
       if (isSingleGroup) {
         const g = groups[0];
         if (g.totalHours > 0) {
-          svg += `<text x="${(padL + areaW / 2).toFixed(1)}" y="${legY0 + 18}" text-anchor="middle" font-size="14" fill="var(--primary-text-color,#ddd)">${isPlayerMode && !omitPlayerName ? `${this._esc(g.label || g.name)}: ` : "Total: "}${g.totalHours.toFixed(2)}h</text>`;
+          svg += `<text x="${(padL + areaW / 2).toFixed(1)}" y="${legY0 + 18}" text-anchor="middle" font-size="14" fill="var(--primary-text-color,#ddd)">${isPlayerMode && !omitPlayerName ? `${this._esc(g.label || g.name)}: ` : achievements && !omitPlayerName ? `${this._esc(g.label || g.name)}: ` : "Total: "}${amount(g.totalHours)}</text>`;
         }
       } else {
         const colW = areaW / legendCols;
@@ -2913,7 +3005,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
           const lx = padL + col * colW;
           const ly = legY0 + row * legendRowH;
           svg += `<rect x="${lx}" y="${ly}" width="12" height="12" fill="${gamingStatusEscapeHTML(colorOf(i))}" rx="2" style="transition:opacity 0.2s ease" data-swatch-${dataKey}="${this._esc(g.name)}"/>`;
-          const hoursStr = isPlayerMode && g.totalHours > 0 ? ` (${g.totalHours.toFixed(2)}h)` : "";
+          const hoursStr = showTotals && g.totalHours > 0 ? ` (${amount(g.totalHours)})` : "";
           const gamertagStr = isPlayerMode && this.config.show_gamertags && g.gamertag ? ` (${g.gamertag})` : "";
           const fullLabel = (g.label || g.name) + gamertagStr + hoursStr;
           const maxCh = Math.floor(colW / 7) - 2;
@@ -2928,6 +3020,10 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
     this._contentEl.innerHTML = svg;
 
     gamingStatusWireTooltip(this._contentEl, this._tooltipEl, `rect[data-${dataKey}]`, (rect) => {
+      if (achievements) {
+        const text = gamingStatusAchievementCount(Math.round(parseFloat(rect.dataset.hours)));
+        return omitPlayerName ? text : `${rect.dataset.label}: ${text}`;
+      }
       const totalMins = Math.round(parseFloat(rect.dataset.hours) * 60);
       const h = Math.floor(totalMins / 60);
       const m = totalMins % 60;
@@ -2964,7 +3060,9 @@ class GamingStatusWeeklyActivityEditor extends HTMLElement {
   render() {
     if (!this._config) return;
     const mode = this._config.mode || "all";
-    const stackBy = this._config.stack_by === "game" ? "game" : "player";
+    const achievements = gamingStatusShowsAchievements(this._config);
+    const stackBy = gamingStatusStackBy(this._config);
+    const ownColors = stackBy === "platform" || stackBy === "tier";
     const colorPalette = gamingStatusNormalizePalette(this._config);
     const targetSuffix = this._config.entities_pattern || GAMING_STATUS_DEFAULT_ENTITIES_PATTERN;
     const playerEntities = gamingStatusGetPlayerEntities(this._hass, targetSuffix);
@@ -2991,10 +3089,15 @@ class GamingStatusWeeklyActivityEditor extends HTMLElement {
         </div>
         <hr>
         <div>
+          <div class="section-title">Show</div>
+          <select id="show">${gamingStatusShowOptionsHTML(this._config)}</select>
+          <div class="helper-text">${GAMING_STATUS_SHOW_HELP}</div>
+        </div>
+        <div>
           <div class="section-title">Stack By</div>
           <select id="stack_by">
-            <option value="player" ${stackBy !== "game" ? "selected" : ""}>Player</option>
-            <option value="game" ${stackBy === "game" ? "selected" : ""}>Game</option>
+            ${[["player", "Player"], ["game", "Game"], ...(achievements ? [["platform", "Platform"], ["tier", "Trophy Tier (PlayStation Only)"]] : [])]
+              .map(([v, t]) => `<option value="${v}" ${stackBy === v ? "selected" : ""}>${t}</option>`).join("")}
           </select>
         </div>
         <hr>
@@ -3048,15 +3151,15 @@ class GamingStatusWeeklyActivityEditor extends HTMLElement {
         <div>
           <div class="section-title">Max Games to Display</div>
           <input type="number" id="max_games" value="${parseInt(this._config.max_games) || 6}" min="1" max="20">
-          <div class="helper-text">Ranks by total hours across all selected players and shows the top N. Default: 6.</div>
+          <div class="helper-text">Ranks by ${achievements ? "achievements" : "total hours"} across all selected players and shows the top N. Default: 6.</div>
         </div>` : ""}
-        <hr>
+        ${ownColors ? "" : `<hr>
         <div>
           <div class="section-title">Color Palette</div>
           <div class="helper-text">Colors are assigned to ${stackBy === "game" ? "games" : "players"} in order and cycle if there are more ${stackBy === "game" ? "games" : "players"} than colors.</div>
           <select id="color_palette">${gamingStatusPaletteOptionsHTML(colorPalette)}</select>
-        </div>
-        ${colorPalette === "custom" ? `
+        </div>`}
+        ${colorPalette === "custom" && !ownColors ? `
         <div>
           <div class="section-title">Custom Colors (Advanced)</div>
           <div class="helper-text">Comma-separated colors (hex, RGB, or names like <code>red, #00FF00, rgb(0,0,255)</code>). A 10-color palette is recommended so colors don't repeat.</div>
@@ -3074,7 +3177,7 @@ class GamingStatusWeeklyActivityEditor extends HTMLElement {
         ${stackBy === "player" ? `
         <div>
           <div class="section-title">Exclusions</div>
-          <div class="helper-text">Exclude players with no hours in the selected time window from the chart and legend.</div>
+          <div class="helper-text">Exclude players with no ${achievements ? "achievements" : "hours"} in the selected time window from the chart and legend.</div>
           <select id="hide_empty">
             <option value="false" ${this._config.hide_empty !== true && this._config.hide_empty !== "true" ? "selected" : ""}>Show All Players</option>
             <option value="true" ${this._config.hide_empty === true || this._config.hide_empty === "true" ? "selected" : ""}>Hide Inactive Players</option>
@@ -3099,7 +3202,7 @@ class GamingStatusWeeklyActivityEditor extends HTMLElement {
       </div>`;
 
     const BOOL_FIELDS_WACT = ["show_window_picker", "show_period_arrows", "show_legend", "hide_empty", "show_gamertags", "show_friend_names"];
-    ["title", "stack_by", "window", "rolling", "show_window_picker", "show_period_arrows", "mode", "single_entity", "selected_entities", "max_games", "color_palette", "custom_colors", "show_legend", "hide_empty", "show_gamertags", "show_friend_names"].forEach(id => {
+    ["title", "show", "stack_by", "window", "rolling", "show_window_picker", "show_period_arrows", "mode", "single_entity", "selected_entities", "max_games", "color_palette", "custom_colors", "show_legend", "hide_empty", "show_gamertags", "show_friend_names"].forEach(id => {
       const el = this.shadowRoot.getElementById(id);
       if (!el) return;
       el.addEventListener("change", ev => {
@@ -6577,10 +6680,10 @@ class GamingStatusPlaystationTrophiesCard extends HTMLElement {
     // Platinum approximates PSN's pale "chrome" trophy rather than true
     // white/gray, which would blend into a light-theme background.
     const TIERS = [
-      { key: "bronze", label: "Bronze", color: "205, 127, 50", url: "https://static.wikia.nocookie.net/playstation/images/6/65/Bronze_trophy.png" },
-      { key: "silver", label: "Silver", color: "192, 192, 192", url: "https://static.wikia.nocookie.net/playstation/images/c/c8/Silver_trophy.png" },
-      { key: "gold", label: "Gold", color: "255, 215, 0", url: "https://static.wikia.nocookie.net/playstation/images/f/fd/Gold_trophy.png" },
-      { key: "platinum", label: "Platinum", color: "159, 216, 232", url: "https://static.wikia.nocookie.net/playstation/images/2/2d/Platinum_trophy.png" },
+      { key: "bronze", label: "Bronze", color: "205, 127, 50", url: GAMING_STATUS_TIERS.bronze[2] },
+      { key: "silver", label: "Silver", color: "192, 192, 192", url: GAMING_STATUS_TIERS.silver[2] },
+      { key: "gold", label: "Gold", color: "255, 215, 0", url: GAMING_STATUS_TIERS.gold[2] },
+      { key: "platinum", label: "Platinum", color: "159, 216, 232", url: GAMING_STATUS_TIERS.platinum[2] },
     ];
 
     const useIconsOnly = this.config.image_style === "icons";
@@ -8017,8 +8120,8 @@ class GamingStatusLibraryCard extends HTMLElement {
     ubisoft: "gaming-status:ubisoft",
     gog: "gaming-status:gog",
   };
-  // Selected-tab colors: Epic #0f4840, Ubisoft #0070FF, GOG #86328A.
-  static PLATFORM_TINTS = { ...GAMING_STATUS_PLATFORM_TINTS, epic: "15, 72, 64", ubisoft: "0, 112, 255", gog: "134, 50, 138" };
+  // Selected-tab colors.
+  static PLATFORM_TINTS = GAMING_STATUS_LIBRARY_TINTS;
 
   static tabIconHTML(platform) {
     return `<ha-icon icon="${GamingStatusLibraryCard.PLATFORM_ICONS[platform]}"></ha-icon>`;
@@ -9133,10 +9236,10 @@ class GamingStatusGamercardCard extends HTMLElement {
       // Same tier colors/official-image URLs as GamingStatusPlaystationTrophiesCard,
       // shrunk down for this card's more compact bottom bar.
       const TIERS = [
-        { key: "bronze", color: "205, 127, 50", url: "https://static.wikia.nocookie.net/playstation/images/6/65/Bronze_trophy.png" },
-        { key: "silver", color: "192, 192, 192", url: "https://static.wikia.nocookie.net/playstation/images/c/c8/Silver_trophy.png" },
-        { key: "gold", color: "255, 215, 0", url: "https://static.wikia.nocookie.net/playstation/images/f/fd/Gold_trophy.png" },
-        { key: "platinum", color: "159, 216, 232", url: "https://static.wikia.nocookie.net/playstation/images/2/2d/Platinum_trophy.png" },
+        { key: "bronze", color: "205, 127, 50", url: GAMING_STATUS_TIERS.bronze[2] },
+        { key: "silver", color: "192, 192, 192", url: GAMING_STATUS_TIERS.silver[2] },
+        { key: "gold", color: "255, 215, 0", url: GAMING_STATUS_TIERS.gold[2] },
+        { key: "platinum", color: "159, 216, 232", url: GAMING_STATUS_TIERS.platinum[2] },
       ];
       const useIconsOnly = this.config.image_style === "icons";
       const attrs = libraryState.attributes;
@@ -9373,6 +9476,8 @@ class GamingStatusGamercardEditor extends HTMLElement {
 
 // The fewest hours for each shade above "none", lightest first.
 const GAMING_STATUS_CALENDAR_LEVELS = [0, 1, 2, 4];
+// The same for achievements in a day.
+const GAMING_STATUS_CALENDAR_COUNTS = [1, 3, 6, 10];
 const GAMING_STATUS_CALENDAR_OPACITY = [0.3, 0.52, 0.76, 1];
 const GAMING_STATUS_CALENDAR_EMPTY = "rgba(128,128,128,0.16)";
 // Squares smaller than this are hard to select, so the year is split into
@@ -9438,10 +9543,12 @@ class GamingStatusCalendarCard extends HTMLElement {
       show_period_arrows: true,
       show_summary: true,
       show_player_picker: false,
+      show_tier_badges: true,
       entities_pattern: GAMING_STATUS_DEFAULT_ENTITIES_PATTERN,
       ...config,
       window: "year",
     };
+    this._achievements = gamingStatusShowsAchievements(this.config);
     this._lastHash = null;
     this._lastDataHash = null;
     this._day = null;
@@ -9483,7 +9590,19 @@ class GamingStatusCalendarCard extends HTMLElement {
           .rows { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); column-gap: 32px; }
           .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 6px 0; font-size: 14px; }
           .row small { grid-column: 1 / -1; font-size: 12px; color: var(--secondary-text-color, #888); }
-          .row div:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .row.unlock { grid-template-columns: 36px minmax(0, 1fr); }
+          .row .art { grid-row: 1 / 3; position: relative; width: 36px; height: 36px; border-radius: 4px; overflow: visible; }
+          .art img { display: block; width: 100%; height: 100%; border-radius: 4px; object-fit: cover; }
+          .art .official { box-sizing: border-box; padding: 2px; object-fit: contain; }
+          .art svg { display: block; width: 22px; height: 22px; padding: 7px; }
+          .unlock img ~ svg, .art .own ~ .official { display: none; }
+          .unlock .name { display: flex; align-items: center; gap: 6px; }
+          .name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .name .tier { flex: none; width: 12px; height: 12px; }
+          .tier img, .tier svg { display: block; width: 100%; height: 100%; }
+          .row.unlock small { grid-column: 2; }
+          .row.unlock small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .row:not(.unlock) div:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         </style>
         <ha-card style="padding: 16px; border-radius: var(--ha-card-border-radius, 12px); background: var(--ha-card-background, var(--card-background-color, #1e1e1e));">
           <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0 12px;">
@@ -9559,6 +9678,11 @@ class GamingStatusCalendarCard extends HTMLElement {
     }
   }
 
+  // A day's hours, or its number of achievements.
+  _amount(value) {
+    return this._achievements ? gamingStatusAchievementCount(value) : gamingStatusHoursMinutes(value);
+  }
+
   _playerName(entityId) {
     const state = this._hass.states[entityId];
     return state ? gamingStatusCleanPlayerName(state.attributes.friendly_name || entityId) : entityId;
@@ -9579,18 +9703,19 @@ class GamingStatusCalendarCard extends HTMLElement {
   // What the colors stand for, most played first: [{name, label, color}].
   _groups(colorBy, totals, gameColors) {
     if (colorBy === "hours") return [];
+    const platforms = this._achievements ? GAMING_STATUS_ACHIEVEMENT_PLATFORMS : GAMING_STATUS_CALENDAR_PLATFORMS;
     const palette = gamingStatusCalendarPalette(this.config);
     const colors = palette === "native" ? null : gamingStatusResolvePalette({ ...this.config, color_palette: palette });
     let names = Object.keys(totals).filter(name => totals[name] > 0).sort((a, b) => totals[b] - totals[a]);
     // The platforms keep their colors no matter which is played most.
-    if (colorBy === "platform") names = Object.keys(GAMING_STATUS_CALENDAR_PLATFORMS).filter(name => names.includes(name));
+    if (colorBy === "platform") names = Object.keys(platforms).filter(name => names.includes(name));
     if (colorBy === "game") names = names.slice(0, parseInt(this.config.max_games) || 6);
     return names.map((name, i) => {
       let color;
       if (colors) {
-        color = colors[(colorBy === "platform" ? Object.keys(GAMING_STATUS_CALENDAR_PLATFORMS).indexOf(name) : i) % colors.length];
+        color = colors[(colorBy === "platform" ? Object.keys(platforms).indexOf(name) : i) % colors.length];
       } else {
-        const own = colorBy === "platform" ? GAMING_STATUS_CALENDAR_PLATFORMS[name] : gamingStatusParseGameColor(gameColors[name]);
+        const own = colorBy === "platform" ? platforms[name] : gamingStatusParseGameColor(gameColors[name]);
         color = gamingStatusCalendarVisible(own || GAMING_STATUS_CALENDAR_OTHER);
       }
       return { name, color, label: colorBy === "player" ? this._playerName(name) : name };
@@ -9621,6 +9746,7 @@ class GamingStatusCalendarCard extends HTMLElement {
     const cell = Math.min(GAMING_STATUS_CALENDAR_MAX_CELL, (width - left) / columns);
     const gap = cell > 14 ? 3 : 2;
     const size = cell - gap;
+    const levels = this._achievements ? GAMING_STATUS_CALENDAR_COUNTS : GAMING_STATUS_CALENDAR_LEVELS.map(h => h * 3600);
     const single = gamingStatusCalendarColorBy(this.config) === "hours";
     const color = gamingStatusEscapeHTML(single ? gamingStatusCalendarColor(this.config) : GAMING_STATUS_CALENDAR_OTHER);
     const groupColors = new Map(groups.map(g => [g.name, gamingStatusEscapeHTML(g.color)]));
@@ -9628,7 +9754,7 @@ class GamingStatusCalendarCard extends HTMLElement {
     const pad = (n) => String(n).padStart(2, "0");
     const weekday = (n) => new Date(2023, 0, 1 + n).toLocaleDateString(undefined, { weekday: "short" });
 
-    let svg = `<svg width="${width}" height="${(rowHeight * rows - rowGap).toFixed(1)}" style="display:block;overflow:visible;" role="grid" aria-label="Hours played each day">`;
+    let svg = `<svg width="${width}" height="${(rowHeight * rows - rowGap).toFixed(1)}" style="display:block;overflow:visible;" role="grid" aria-label="${this._achievements ? "Achievements unlocked" : "Hours played"} each day">`;
     const perRow = 12 / rows;
     for (let r = 0; r < rows; r++) {
       const y0 = r * rowHeight + top;
@@ -9651,11 +9777,11 @@ class GamingStatusCalendarCard extends HTMLElement {
             svg += `<rect ${box} fill="none" stroke="${GAMING_STATUS_CALENDAR_EMPTY}"/>`;
             continue;
           }
-          const level = day.seconds > 0 ? GAMING_STATUS_CALENDAR_LEVELS.filter(h => day.seconds >= h * 3600).length - 1 : -1;
+          const level = day.seconds > 0 ? levels.filter(least => day.seconds >= least).length - 1 : -1;
           const group = level < 0 ? "" : groupColors.has(day.group) ? day.group : "other";
           const fill = level < 0 ? `fill="${GAMING_STATUS_CALENDAR_EMPTY}"`
             : `style="fill:${groupColors.get(group) || color}" fill-opacity="${GAMING_STATUS_CALENDAR_OPACITY[level]}"`;
-          const text = `${this._dateText(key)}: ${day.seconds > 0 ? gamingStatusHoursMinutes(day.seconds) : "nothing played"}`;
+          const text = `${this._dateText(key)}: ${day.seconds > 0 ? this._amount(day.seconds) : this._achievements ? "no achievements" : "nothing played"}`;
           svg += `<rect ${box} ${fill} data-day="${key}" data-group="${gamingStatusEscapeHTML(group)}" role="gridcell" tabindex="-1" aria-label="${gamingStatusEscapeHTML(text)}"/>`;
         }
       }
@@ -9738,14 +9864,14 @@ class GamingStatusCalendarCard extends HTMLElement {
         if (!busiest || day.seconds > busiest.seconds) busiest = { key, seconds: day.seconds };
       }
       const count = (n) => `<b>${n}</b> ${n === 1 ? "day" : "days"}`;
-      const stats = [`Total <b>${gamingStatusHoursMinutes(total)}</b>`, `Played on ${count(played)}`, `Longest streak ${count(longest)}`];
+      const stats = [`Total <b>${this._amount(total)}</b>`, `${this._achievements ? "Unlocked" : "Played"} on ${count(played)}`, `Longest streak ${count(longest)}`];
       if (busiest) {
-        stats.push(`Busiest <b>${gamingStatusEscapeHTML(this._dateText(busiest.key, { weekday: undefined }))}</b> (${gamingStatusHoursMinutes(busiest.seconds)})`);
+        stats.push(`${this._achievements ? "Best day" : "Busiest"} <b>${gamingStatusEscapeHTML(this._dateText(busiest.key, { weekday: undefined }))}</b> (${this._achievements ? busiest.seconds : this._amount(busiest.seconds)})`);
       }
       html += `<div class="stats">${stats.map(s => `<span>${s}</span>`).join("")}</div>`;
     }
     const shades = GAMING_STATUS_CALENDAR_OPACITY.map(o => `<i style="background:${color};opacity:${o}"></i>`).join("");
-    return `<div class="foot">${html}<div class="legend">0h <i style="background:${GAMING_STATUS_CALENDAR_EMPTY}"></i>${shades} ${GAMING_STATUS_CALENDAR_LEVELS[3]}h+</div></div>`;
+    return `<div class="foot">${html}<div class="legend">${this._achievements ? "0" : "0h"} <i style="background:${GAMING_STATUS_CALENDAR_EMPTY}"></i>${shades} ${this._achievements ? GAMING_STATUS_CALENDAR_COUNTS[3] : `${GAMING_STATUS_CALENDAR_LEVELS[3]}h`}+</div></div>`;
   }
 
   _markDay() {
@@ -9774,10 +9900,11 @@ class GamingStatusCalendarCard extends HTMLElement {
     if (this._hass.readOnly) return;
     const settle = (result) => {
       if (this._day !== day) return;
-      if (result.sessions || !this._sessions) this._sessions = result.sessions || "error";
+      const list = this._achievements ? result.achievements : result.sessions;
+      if (list || !this._sessions) this._sessions = list || "error";
       this._renderDay();
     };
-    this._hass.callWS({ type: "gaming_status/play_sessions", day, entity_ids: this._entityIds })
+    this._hass.callWS({ type: this._achievements ? "gaming_status/play_achievements" : "gaming_status/play_sessions", day, entity_ids: this._entityIds })
       .then(answer => settle(answer), () => settle({}));
   }
 
@@ -9787,17 +9914,25 @@ class GamingStatusCalendarCard extends HTMLElement {
     const zone = gamingStatusTimeZone(this._hass);
     const time = (iso) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", ...(zone ? { timeZone: zone } : {}) });
     const several = Object.keys(this._history.data.players).length > 1 && !this._pickedPlayer;
-    const row = (game, seconds, details) => `<div class="row"><div>${esc(game)}</div><div>${gamingStatusHoursMinutes(seconds)}</div><small>${esc(details.filter(Boolean).join(" \u00b7 "))}</small></div>`;
+    const row = (game, seconds, details) => `<div class="row"><div>${esc(game)}</div><div>${this._achievements ? seconds : gamingStatusHoursMinutes(seconds)}</div><small>${esc(details.filter(Boolean).join(" \u00b7 "))}</small></div>`;
     const nameOf = (id) => several ? this._playerName(id) : "";
     const played = info ? info.list.filter(g => g.seconds > 0) : [];
     let body = "";
     if (this._hass.readOnly) {
       body = played.sort((a, b) => b.seconds - a.seconds).map(g => row(g.game, g.seconds, [nameOf(g.entity_id)])).join("")
-        || `<div class="row"><small>Nothing played.</small></div>`;
+        || `<div class="row"><small>${this._achievements ? "No achievements." : "Nothing played."}</small></div>`;
     } else if (this._sessions === "error") {
-      body = `<div class="row"><small>Couldn't load this day's sessions.</small></div>`;
+      body = `<div class="row"><small>Couldn't load this day's ${this._achievements ? "achievements" : "sessions"}.</small></div>`;
     } else if (!this._sessions) {
       body = `<div class="row"><small>Loading\u2026</small></div>`;
+    } else if (this._achievements) {
+      const badges = this.config.show_tier_badges !== false && this.config.show_tier_badges !== "false";
+      body = this._sessions.filter(a => !this._pickedPlayer || a.entity_id === this._pickedPlayer).map(a => {
+        const badge = badges && GAMING_STATUS_TIERS[a.tier]
+          ? `<div class="tier" style="fill:${GAMING_STATUS_TIERS[a.tier][1]}">${gamingStatusTierImageHTML(a.tier)}</div>` : "";
+        const details = [a.game, nameOf(a.entity_id), a.tier ? "PlayStation" : a.platform, time(a.unlocked_at)].filter(Boolean).join(" \u00b7 ");
+        return `<div class="row unlock" title="${esc(a.description || "")}">${gamingStatusUnlockIconHTML(a)}<div class="name"><span>${esc(a.name)}</span>${badge}</div><small>${esc(details)}</small></div>`;
+      }).join("") || `<div class="row"><small>No achievements.</small></div>`;
     } else {
       const sessions = this._sessions.filter(s => !this._pickedPlayer || s.entity_id === this._pickedPlayer);
       body = sessions.map(s => row(s.game, s.seconds, [nameOf(s.entity_id), s.platform, `${time(s.start)} \u2013 ${time(s.end)}`])).join("");
@@ -9814,10 +9949,14 @@ class GamingStatusCalendarCard extends HTMLElement {
       }
       body = body || `<div class="row"><small>No sessions.</small></div>`;
     }
-    const total = info && info.seconds > 0 ? ` \u00b7 ${gamingStatusHoursMinutes(info.seconds)}` : "";
+    const total = info && info.seconds > 0 ? ` \u00b7 ${this._amount(info.seconds)}` : "";
     const title = this._dateText(this._day, { weekday: "long", month: "long", year: "numeric" });
     this._dayEl.innerHTML = `<div class="day"><div class="day-head"><span>${esc(title + total)}</span><button type="button" aria-label="Close">\u00d7</button></div><div class="rows">${body}</div></div>`;
     this._dayEl.querySelector("button").addEventListener("click", () => this._select(null));
+    // Without a picture, the trophy that stands in for it shows.
+    for (const img of this._dayEl.querySelectorAll(".unlock img")) {
+      img.addEventListener("error", () => img.remove());
+    }
   }
 
   getCardSize() { return 4; }
@@ -9850,6 +9989,7 @@ class GamingStatusCalendarEditor extends HTMLElement {
     if (defaulted) this._save(defaulted);
     const c = this._config;
     const mode = c.mode || "all";
+    const achievements = gamingStatusShowsAchievements(c);
     const colorBy = gamingStatusCalendarColorBy(c), palette = gamingStatusCalendarPalette(c);
     const onOff = (field, fallback) => gamingStatusPickerOptionsHTML({ [field]: c[field] === undefined ? fallback : c[field] }, field);
     this.shadowRoot.innerHTML = `
@@ -9861,6 +10001,7 @@ class GamingStatusCalendarEditor extends HTMLElement {
       </style>
       <div class="container">
         <label>Card Title (Optional)<input type="text" data-field="title" value="${esc(c.title || "")}"></label>
+        <label>Show<select data-field="show">${gamingStatusShowOptionsHTML(c)}</select><span class="helper-text">${GAMING_STATUS_SHOW_HELP}</span></label>
         <label>Player Filter
           <select data-field="mode">
             ${[["all", "All Tracked Players"], ["single", "Single Player"], ["selected", "Selected Players"]].map(([v, t]) => `<option value="${v}" ${mode === v ? "selected" : ""}>${t}</option>`).join("")}
@@ -9871,17 +10012,18 @@ class GamingStatusCalendarEditor extends HTMLElement {
         ${mode === "single" ? "" : `<label>Player Picker<select data-field="show_player_picker">${onOff("show_player_picker", false)}</select><span class="helper-text">Show a list on the card for picking one player or all of them. Each viewer's choice affects only their own screen, and resets when the page is reloaded.</span></label>`}
         <label>Rolling<select data-field="rolling">${onOff("rolling", false)}</select><span class="helper-text">On: the past 12 months, including this one. Off: since January 1.</span></label>
         <label>Period Arrows<select data-field="show_period_arrows">${onOff("show_period_arrows", true)}</select><span class="helper-text">Show arrows for going back to earlier years. They aren't shown on the public page.</span></label>
-        <label>Summary<select data-field="show_summary">${onOff("show_summary", true)}</select><span class="helper-text">Total time, days played, longest streak, and busiest day.</span></label>
-        <label>Color By<select data-field="color_by">${GAMING_STATUS_CALENDAR_COLOR_BY.map(([v, t]) => `<option value="${v}" ${colorBy === v ? "selected" : ""}>${t}</option>`).join("")}</select><span class="helper-text">Each day takes the color of what was played most that day. The shade always shows the hours.</span></label>
+        <label>Summary<select data-field="show_summary">${onOff("show_summary", true)}</select><span class="helper-text">${achievements ? "Total achievements, days with an unlock, longest streak, and best day." : "Total time, days played, longest streak, and busiest day."}</span></label>
+        ${achievements ? `<label>Trophy Tier Badges<select data-field="show_tier_badges">${onOff("show_tier_badges", true)}</select><span class="helper-text">Mark PlayStation trophies as bronze, silver, gold, or platinum in the list for a selected day.</span></label>` : ""}
+        <label>Color By<select data-field="color_by">${GAMING_STATUS_CALENDAR_COLOR_BY.map(([v, t]) => `<option value="${v}" ${colorBy === v ? "selected" : ""}>${achievements && v === "hours" ? "Number of Achievements (One Color)" : t}</option>`).join("")}</select><span class="helper-text">${achievements ? "Each day takes the color of whatever had the most unlocks that day. The shade always shows the number of achievements." : "Each day takes the color of what was played most that day. The shade always shows the hours."}</span></label>
         ${colorBy === "hours"
           ? `<label>Color (Optional)<input type="text" data-field="color" value="${esc(c.color || "")}" placeholder="#38B000"><span class="helper-text">Uses your theme's main color if empty.</span></label>`
           : `<label>Color Palette<select data-field="color_palette">${colorBy === "platform" ? `<option value="native" ${palette === "native" ? "selected" : ""}>Platform Colors (Default)</option>` : ""}${colorBy === "game" && (palette === "native" || gamingStatusIsColorExtractionEnabled(this._hass)) ? `<option value="native" ${palette === "native" ? "selected" : ""}>Game Artwork Colors</option>` : ""}${gamingStatusPaletteOptionsHTML(palette)}</select></label>`}
-        ${colorBy !== "hours" && palette === "custom" ? `<label>Custom Colors<input type="text" data-field="custom_colors" value="${esc(c.custom_colors || "")}" placeholder="#FFBE0B, rgb(58,134,255)"><span class="helper-text">${colorBy === "platform" ? "Colors in order: Xbox, PlayStation, Nintendo, and PC." : "Comma-separated, most played first."}</span></label>` : ""}
-        ${colorBy === "game" ? `<label>Games With Their Own Color<input type="number" min="1" max="10" data-field="max_games" value="${esc(String(parseInt(c.max_games) || 6))}"><span class="helper-text">The most played games of the year. Other games are gray.</span></label>` : ""}
+        ${colorBy !== "hours" && palette === "custom" ? `<label>Custom Colors<input type="text" data-field="custom_colors" value="${esc(c.custom_colors || "")}" placeholder="#FFBE0B, rgb(58,134,255)"><span class="helper-text">${colorBy === "platform" ? achievements ? "Colors in order: Xbox, PlayStation, Steam, Epic Games, Ubisoft, and GOG." : "Colors in order: Xbox, PlayStation, Nintendo, and PC." : achievements ? "Comma-separated, most achievements first." : "Comma-separated, most played first."}</span></label>` : ""}
+        ${colorBy === "game" ? `<label>Games With Their Own Color<input type="number" min="1" max="10" data-field="max_games" value="${esc(String(parseInt(c.max_games) || 6))}"><span class="helper-text">The games with the most ${achievements ? "achievements" : "playtime"} that year. Other games are gray.</span></label>` : ""}
       </div>`;
     this.shadowRoot.querySelectorAll("[data-field]").forEach(el => el.addEventListener("change", () => {
       const field = el.dataset.field;
-      const value = ["rolling", "show_period_arrows", "show_summary", "show_player_picker"].includes(field) ? el.value === "true" : el.value;
+      const value = ["rolling", "show_period_arrows", "show_summary", "show_player_picker", "show_tier_badges"].includes(field) ? el.value === "true" : el.value;
       const next = { ...this._config, [field]: value };
       // Each has its own default, and "native" means something else in each.
       if (field === "color_by") delete next.color_palette;

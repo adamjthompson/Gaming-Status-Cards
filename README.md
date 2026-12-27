@@ -74,11 +74,12 @@ A dynamic, CSS-animated slideshow that cycles through the high-resolution cover 
 ---
 
 ### 3. Gaming Status - Weekly Activity
-A native SVG stacked bar chart showing gaming hours by day over the past week, or by week, month, or year over a [longer window](#time-windows), stacked either by player or by individual game.
+A native SVG stacked bar chart showing gaming hours by day over the past week, or by week, month, or year over a [longer window](#time-windows), stacked by player, game, or platform. It can also count achievements instead of hours.
 
 **UI Configuration Options:**
 * **Chart Title:** Optional title displayed above the chart.
-* **Stack By:** **Player** (each player's own daily hours, stacked) or **Game** (hours aggregated across all selected players, broken down by individual game title).
+* **Show:** **Playtime** (default) or **Achievements**, which counts unlocks instead of hours. *Achievements need Gaming Status 2026.12.14 or later.* See [Showing Achievements](#showing-achievements).
+* **Stack By:** **Player** (each player's own hours, stacked) or **Game** (hours aggregated across all selected players, broken down by individual game title). With **Show** set to **Achievements**, also **Platform** and **Trophy Tier (PlayStation Only)**.
 * **Time Window:** Choose the time period to display, for everyone who views the dashboard: **Week**, **Month**, **Year**, or **All Time**. See [Time Windows](#time-windows).
 * **Rolling:** On for the past 7 days, 4 weeks, or 12 months. Off to start on Sunday, the 1st of the month, or January 1. On by default.
 * **Range Picker:** Show **Week**, **Month**, **Year**, and **All** buttons on the card, so anyone can switch without editing the dashboard. Off by default.
@@ -319,10 +320,12 @@ Hovering an achievement/trophy icon (when enabled) shows a tooltip with its name
 ---
 
 ### 13. Gaming Status - Year Calendar
-A year of days, shaded by hours played. Point at a day for its hours and top game, or select it to list its sessions below. On narrow cards, the year splits into rows of months so the squares stay big enough to tap. *Requires Gaming Status 2026.12.14 or later, which reads it from its permanent [play history](https://adamjthompson.github.io/Gaming-Status/reference/play-history/).*
+A year of days, shaded by hours played or achievements unlocked. Point at a day for its hours and top game, or select it to list its sessions below. On narrow cards, the year splits into rows of months so the squares stay big enough to tap. *Requires Gaming Status 2026.12.14 or later, which reads it from its permanent [play history](https://adamjthompson.github.io/Gaming-Status/reference/play-history/).*
 
 **UI Configuration Options:**
 * **Card Title:** Optional title displayed above the calendar.
+* **Show:** **Playtime** (default) or **Achievements**. With achievements, days are shaded by the number of unlocks (1, 3, 6, or 10 and up), and selecting a day lists them. *Achievements need Gaming Status 2026.12.14 or later.* See [Showing Achievements](#showing-achievements).
+* **Trophy Tier Badges** *(Show: Achievements only)*: Show a bronze, silver, gold, or platinum trophy after each PlayStation trophy's name. On by default.
 * **Player Filter:** Show all tracked players, a single selected player, or a custom subset of players, combined into one calendar.
 * **Player Picker:** Show a list on the card for picking one of its players, or **All**. A viewer's choice changes only their own screen, and resets when the page is reloaded. Off by default, and not offered for a single player.
 * **Rolling:** On for the past 12 months, including this one. Off to start on January 1. Off by default.
@@ -370,6 +373,17 @@ The **Weekly Activity**, **Platforms**, and **Leaderboard** cards share these se
 * **Older cards keep what they show.** In YAML, `window: rolling` and `window: calendar` still work, and mean a week with **Rolling** on or off. Without a `rolling` line, `window: month` and `window: year` are calendar ones.
 * **Older play may be missing:** the play history starts when you first install a Gaming Status version that has it. On **All Time**, the Platforms card and the Leaderboard's hours use the sensors' lifetime totals, which go back further.
 * **Friends' players** have no play history on your Home Assistant, so the longer windows leave them out. The Leaderboard's hours on **All Time** still include them.
+
+## Showing Achievements
+The **Weekly Activity** and **Year Calendar** cards can count achievements and trophies instead of playtime. Set **Show** to **Achievements** in the card's editor. The time settings work the same way as for playtime.
+
+* **Older achievements fill in by themselves.** Platforms remember unlock dates, so the charts can go back years. It happens a few games at a time, and can take several days for a large library. See [Older Achievements](https://adamjthompson.github.io/Gaming-Status/reference/play-history/#older-achievements) for what each platform allows.
+* **Totals can be lower than on other cards**, because an unlock with no date can't be placed on a chart.
+* **Trophy Tier** counts only PlayStation trophies, because other platforms have no tiers.
+* **Stacked by game**, the games past **Max Games to Display** are grouped as "Other".
+* **Icons:** an achievement without artwork shows a trophy on its platform's color. A PlayStation trophy shows the official trophy for its tier.
+* **Friends' players** have no play history on your Home Assistant, so they aren't included.
+* **On the public page**, selecting a day shows how many achievements were unlocked in each game, but not which ones.
 
 ## Friends' Players
 
@@ -437,7 +451,8 @@ avatar_name_map: " " # Only used when show_avatars is true and plex_source is pl
 ```yaml
 type: custom:gaming-status-weekly-activity-card
 title: Weekly Activity
-stack_by: player # Options: player, game
+show: playtime # Options: playtime, achievements
+stack_by: player # Options: player, game; also platform and tier when show is 'achievements'
 window: week # Options: week, month, year, all
 rolling: true # true for the past 7 days, 4 weeks, or 12 months; false to start on Sunday, the 1st, or January 1
 show_window_picker: false # Set to true to show Week, Month, Year, and All buttons on the card
@@ -501,6 +516,8 @@ show_player_picker: false # Set to true to show a list for picking one player or
 rolling: false # true for the past 12 months; false to start on January 1
 show_period_arrows: true # Set to false to hide the arrows for earlier years
 show_summary: true # Set to false to hide the total, days played, longest streak, and busiest day
+show: playtime # Options: playtime, achievements
+show_tier_badges: true # Trophy tier after each PlayStation trophy's name -- only used when show is 'achievements'
 color_by: hours # Options: hours, platform, game, player
 color: " " # Any CSS color; blank uses the theme's main color -- only used when color_by is 'hours'
 color_palette: vivid # Options: vivid, material, muted, soft, custom, native (platform colors or game artwork colors) -- not used when color_by is 'hours'
