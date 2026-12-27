@@ -2995,7 +2995,10 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
       if (isSingleGroup) {
         const g = groups[0];
         if (g.totalHours > 0) {
-          svg += `<text x="${(padL + areaW / 2).toFixed(1)}" y="${legY0 + 18}" text-anchor="middle" font-size="14" fill="var(--primary-text-color,#ddd)">${isPlayerMode && !omitPlayerName ? `${this._esc(g.label || g.name)}: ` : achievements && !omitPlayerName ? `${this._esc(g.label || g.name)}: ` : "Total: "}${amount(g.totalHours)}</text>`;
+          const label = showTotals && !omitPlayerName
+            ? `${g.label || g.name} (${amount(g.totalHours)})`
+            : `Total: ${amount(g.totalHours)}`;
+          svg += `<text x="${(padL + areaW / 2).toFixed(1)}" y="${legY0 + 18}" text-anchor="middle" font-size="14" fill="var(--primary-text-color,#ddd)">${this._esc(label)}</text>`;
         }
       } else {
         const colW = areaW / legendCols;
