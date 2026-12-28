@@ -32,6 +32,7 @@ A collection of beautiful, highly customizable dashboard cards designed specific
 
 Every card's options and YAML, and guides to the settings they share, are at **[adamjthompson.github.io/Gaming-Status-Cards](https://adamjthompson.github.io/Gaming-Status-Cards/)**.
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
 **Method 1: Marketplace (Recommended)**
@@ -48,6 +49,7 @@ Select the button below (requires My Home Assistant configured) to open the down
 4. Select **Dashboard** as the category, then select **Add**.
 5. Select the new **Gaming Status Cards** integration, then select **Download**.
 6. When prompted, reload your browser cache.
+<!-- ha-marketplace:exclude-end -->
 
 ## Security
 
