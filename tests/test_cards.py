@@ -621,7 +621,7 @@ def test_an_emulator_has_its_own_badge(page):
     )
     assert icons == [
         "gaming-status:dolphin",
-        "mdi:gamepad-classic",
+        "mdi:controller-classic",
         "gaming-status:retroarch",
         "mdi:gamepad-square",
     ]

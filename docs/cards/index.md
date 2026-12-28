@@ -18,4 +18,6 @@ There are thirteen cards. In the **Add Card** picker, each one's name starts wit
 | [Gamercard](gamercard.md) | An Exophase-style summary of a player on one platform |
 | [Year Calendar](year-calendar.md) | A year of days, shaded by hours played or achievements unlocked |
 
+On the Leaderboard, Recent Activity, Completion Tracker, and Library cards, select a game to see its [details](../features/game-details.md). On a Sections dashboard, every card has a default size you can change: see [Card Sizes](../features/card-sizes.md).
+
 Some older card types were merged into these. They still work: see [Older Card Types](../reference/older-card-types.md).
