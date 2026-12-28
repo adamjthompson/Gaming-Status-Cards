@@ -25,6 +25,7 @@ A collection of beautiful, highly customizable dashboard cards designed specific
 | [Library](cards/library.md) | A player's full game library, with search |
 | [Gamercard](cards/gamercard.md) | An Exophase-style summary of a player on one platform |
 | [Year Calendar](cards/year-calendar.md) | A year of days, shaded by hours played or achievements unlocked |
+| [Parental Controls](cards/parental-controls.md) | Each player's screen time, curfew, and rating limit for today, with controls to change them |
 
 The screenshots on this site use made-up players and play history.
 

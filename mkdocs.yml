@@ -71,6 +71,7 @@ nav:
       - Library: cards/library.md
       - Gamercard: cards/gamercard.md
       - Year Calendar: cards/year-calendar.md
+      - Parental Controls: cards/parental-controls.md
   - Shared Features:
       - Time Windows: features/time-windows.md
       - Showing Achievements: features/showing-achievements.md
