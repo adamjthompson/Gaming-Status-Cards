@@ -1,0 +1,81 @@
+site_name: Gaming Status Cards
+site_description: Dashboard cards for the Gaming Status integration for Home Assistant
+site_url: https://adamjthompson.github.io/Gaming-Status-Cards/
+repo_url: https://github.com/adamjthompson/Gaming-Status-Cards
+repo_name: adamjthompson/Gaming-Status-Cards
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  logo: assets/logo.png
+  favicon: assets/logo.png
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+
+# Broken links and #anchors are warnings, which --strict (CI and deploy)
+# turns into build failures.
+validation:
+  links:
+    anchors: warn
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - Installation: getting-started/installation.md
+      - Adding a Card: getting-started/adding-a-card.md
+  - Cards:
+      - Overview: cards/index.md
+      - List: cards/list.md
+      - Slideshow: cards/slideshow.md
+      - Weekly Activity: cards/weekly-activity.md
+      - Platforms: cards/platforms.md
+      - Leaderboard: cards/leaderboard.md
+      - Recent Activity: cards/recent-activity.md
+      - Game Management: cards/game-management.md
+      - PlayStation Trophies: cards/playstation-trophies.md
+      - Completion Tracker: cards/completion-tracker.md
+      - Stats: cards/stats.md
+      - Library: cards/library.md
+      - Gamercard: cards/gamercard.md
+      - Year Calendar: cards/year-calendar.md
+  - Shared Features:
+      - Time Windows: features/time-windows.md
+      - Showing Achievements: features/showing-achievements.md
+      - Friends' Players: features/friends-players.md
+      - Choosing Players: features/choosing-players.md
+  - Reference:
+      - Older Card Types: reference/older-card-types.md
+  - Other Projects: https://adamjthompson.github.io/Gaming-Status/getting-started/how-it-fits-together/
