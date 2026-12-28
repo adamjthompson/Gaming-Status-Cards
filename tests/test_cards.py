@@ -734,19 +734,32 @@ def test_parental_adding_time_shows_at_once_and_sends_one_change(parental):
     ]
 
 
-def test_parental_refused_change_is_undone_and_explained(parental):
+@pytest.mark.parametrize(
+    ("error", "explained"),
+    [
+        # What Home Assistant sends when the integration refuses someone.
+        (
+            {"code": "unauthorized", "message": "Unauthorized"},
+            "Only an administrator can change this.",
+        ),
+        ({"message": "The limit is off."}, "The limit is off."),
+        ({}, "Home Assistant didn't accept the change."),
+    ],
+)
+def test_parental_refused_change_is_undone_and_explained(parental, error, explained):
     text = parental.evaluate(
-        """async () => {
+        """async (error) => {
           player("Juno", { total_daily_hours: 1 });
           rules("Juno");
-          hass.callService = async () => { throw new Error("Only administrators can do this."); };
+          hass.callService = async () => { throw error; };
           const card = parental({});
           pick(card, "+30m");
           await settle(500);
           return shown(card);
-        }"""
+        }""",
+        error,
     )
-    assert "Only administrators can do this." in text
+    assert explained in text
     assert "1h of 2h played" in text
 
 

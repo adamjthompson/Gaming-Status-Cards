@@ -10516,7 +10516,9 @@ class GamingStatusParentalControlsCard extends HTMLElement {
         // what Home Assistant says rather than showing a guess.
         setTimeout(done, 5000);
       } catch (error) {
-        this._errors.set(player, (error && error.message) || "Home Assistant didn't accept the change.");
+        const refused = error && (error.code === "unauthorized" || error.message === "Unauthorized");
+        this._errors.set(player, refused ? "Only an administrator can change this."
+          : (error && error.message) || "Home Assistant didn't accept the change.");
         done();
       }
     };
