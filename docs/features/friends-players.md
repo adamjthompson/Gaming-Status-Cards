@@ -10,4 +10,6 @@ Where a card can only show text, a friend's player is written as the player's na
 * **Recent Activity Icon Grid hover:** always "Sam (Alex)". This way, a friend's Sam and your own Sam can be told apart.
 * **Player dropdowns:** always "Sam (Alex)".
 
+Friends' players aren't offered on the [Game Management](../cards/game-management.md) card. Their play history is kept in the friend's Home Assistant, and can only be changed there.
+
 ![List card with a friend's player, showing the friend's name after the icon](../images/list-all.png)

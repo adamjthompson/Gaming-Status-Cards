@@ -6,3 +6,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # What the tests run with.
+  - package-ecosystem: pip
+    directory: /tests
+    schedule:
+      interval: monthly
