@@ -1,6 +1,6 @@
 # The Cards
 
-There are thirteen cards. In the **Add Card** picker, each one's name starts with "Gaming Status - ".
+There are fourteen cards. In the **Add Card** picker, each one's name starts with "Gaming Status - ".
 
 | Card | What it shows |
 | --- | --- |
@@ -17,6 +17,7 @@ There are thirteen cards. In the **Add Card** picker, each one's name starts wit
 | [Library](library.md) | A player's full game library, with search |
 | [Gamercard](gamercard.md) | An Exophase-style summary of a player on one platform |
 | [Year Calendar](year-calendar.md) | A year of days, shaded by hours played or achievements unlocked |
+| [Parental Controls](parental-controls.md) | Each player's screen time, curfew, and rating limit for today, with controls to change them |
 
 On the Leaderboard, Recent Activity, Completion Tracker, and Library cards, select a game to see its [details](../features/game-details.md). On a Sections dashboard, every card has a default size you can change: see [Card Sizes](../features/card-sizes.md).
 

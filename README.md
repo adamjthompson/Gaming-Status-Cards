@@ -27,6 +27,7 @@ A collection of beautiful, highly customizable dashboard cards designed specific
 | [Library](https://adamjthompson.github.io/Gaming-Status-Cards/cards/library/) | A player's full game library, with search |
 | [Gamercard](https://adamjthompson.github.io/Gaming-Status-Cards/cards/gamercard/) | An Exophase-style summary of a player on one platform |
 | [Year Calendar](https://adamjthompson.github.io/Gaming-Status-Cards/cards/year-calendar/) | A year of days, shaded by hours played or achievements unlocked |
+| [Parental Controls](https://adamjthompson.github.io/Gaming-Status-Cards/cards/parental-controls/) | Each player's screen time, curfew, and rating limit for today, with controls to change them |
 
 ## Documentation
 

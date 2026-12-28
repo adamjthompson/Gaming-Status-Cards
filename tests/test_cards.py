@@ -592,7 +592,7 @@ def test_every_card_has_a_size_for_sections_dashboards(page):
         """() => customCards.map(({ type }) =>
           [type, document.createElement(type).getGridOptions()])"""
     )
-    assert len(sizes) == 13
+    assert len(sizes) == 14
     for _type, size in sizes:
         assert size["rows"] == "auto"
         assert size["min_columns"] <= size["columns"] == 12
@@ -637,3 +637,346 @@ def test_an_emulator_has_its_own_badge(page):
         "gaming-status:retroarch",
         "mdi:gamepad-square",
     ]
+
+
+# A made-up player's parental settings, as the integration's own entities.
+PARENTAL = """
+window.rules = (name, options = {}) => {
+  const slug = name.toLowerCase();
+  const set = (id, state, extra = {}) =>
+    setState(id, { friendly_name: `${name} ${id}`, ...extra }, state);
+  const on = { screen_time: true, curfew: true, ratings: true, ...options.on };
+  for (const [rule, value] of Object.entries(on)) {
+    set(`switch.gaming_status_${slug}_parental_${rule}`, value ? "on" : "off");
+  }
+  const base = `gaming_status_${slug}_parental_`;
+  if (on.screen_time) {
+    const time = `number.${base}screen_time_`;
+    set(time + "weekday", String(options.limit ?? 120));
+    set(time + "weekend", String(options.limit ?? 120));
+    set(time + "extra", String(options.extra ?? 0));
+    set(time + "warning", "15");
+  }
+  if (on.curfew) {
+    set(`time.${base}curfew_weekday`, options.curfew ?? "21:00:00");
+    set(`time.${base}curfew_weekend`, options.curfew ?? "21:00:00");
+  }
+  if (on.ratings) {
+    set(`select.${base}max_age`, "Ages 13+ (Teen)",
+      { options: ["Ages 10+ (Everyone 10+)", "Ages 13+ (Teen)"] });
+  }
+};
+window.hass = { ...hass, user: { is_admin: true }, locale: { language: "en-US", time_format: "12" } };
+setState("switch.gaming_status_enable_parental", {}, "on");
+window.sent = [];
+hass.callService = async (domain, action, data) => { sent.push([domain, action, data]); };
+window.parental = (config) => addCard("gaming-status-parental-controls-card", config);
+window.shown = (card) => card.shadowRoot.getElementById("content").innerText;
+window.pick = (card, label) => {
+  const el = [...card.shadowRoot.querySelectorAll("button")]
+    .find((b) => b.getAttribute("aria-label") === label || b.innerText.trim() === label);
+  el.click();
+};
+0;
+"""
+
+
+@pytest.fixture
+def parental(page):
+    page.evaluate(PARENTAL)
+    return page
+
+
+@pytest.mark.parametrize(
+    ("hours", "extra", "text"),
+    [
+        (0.5, 0, ["1h 30m", "left today", "30m of 2h played"]),
+        (0.5, 30, ["2h", "30m of 2h 30m played", "30m extra today"]),
+        (2.5, 0, ["30m", "over today", "2h 30m of 2h played"]),
+    ],
+)
+def test_parental_screen_time(parental, hours, extra, text):
+    shown = parental.evaluate(
+        """([hours, extra]) => {
+          player("Juno", { total_daily_hours: hours });
+          rules("Juno", { extra });
+          return shown(parental({}));
+        }""",
+        [hours, extra],
+    )
+    for part in text:
+        assert part in shown
+
+
+def test_parental_adding_time_shows_at_once_and_sends_one_change(parental):
+    result = parental.evaluate(
+        """async () => {
+          player("Juno", { total_daily_hours: 1 });
+          rules("Juno");
+          const card = parental({});
+          pick(card, "+15m");
+          pick(card, "+30m");
+          const text = shown(card);
+          await settle(500);
+          return { text, sent };
+        }"""
+    )
+    assert "1h 45m" in result["text"]
+    assert result["sent"] == [
+        [
+            "number",
+            "set_value",
+            {
+                "entity_id": "number.gaming_status_juno_parental_screen_time_extra",
+                "value": 45,
+            },
+        ]
+    ]
+
+
+def test_parental_refused_change_is_undone_and_explained(parental):
+    text = parental.evaluate(
+        """async () => {
+          player("Juno", { total_daily_hours: 1 });
+          rules("Juno");
+          hass.callService = async () => { throw new Error("Only administrators can do this."); };
+          const card = parental({});
+          pick(card, "+30m");
+          await settle(500);
+          return shown(card);
+        }"""
+    )
+    assert "Only administrators can do this." in text
+    assert "1h of 2h played" in text
+
+
+@pytest.mark.parametrize(
+    ("admin", "controls", "expected"),
+    [
+        (True, "admins", True),
+        (False, "admins", False),
+        (False, "everyone", True),
+        (True, "none", False),
+    ],
+)
+def test_parental_who_sees_the_controls(parental, admin, controls, expected):
+    result = parental.evaluate(
+        """([admin, controls]) => {
+          player("Juno", { total_daily_hours: 1 });
+          rules("Juno");
+          window.hass = { ...hass, user: { is_admin: admin } };
+          const card = parental({ controls });
+          return [card.shadowRoot.querySelectorAll("button").length > 0, shown(card)];
+        }""",
+        [admin, controls],
+    )
+    assert result[0] is expected
+    assert "1h of 2h played" in result[1]
+
+
+@pytest.mark.parametrize(
+    ("weekday", "minute", "expected"),
+    [
+        # Friday at 8 PM: the weekday curfew is still to come.
+        (5, 20 * 60, {"active": False, "start": 21 * 60}),
+        # Friday at 10 PM, and Saturday at 1 AM: still Friday's curfew.
+        (5, 22 * 60, {"active": True, "start": 21 * 60}),
+        (6, 60, {"active": True, "start": 21 * 60 - 1440}),
+        # It ends at 6 AM, and Saturday's is an after-midnight one.
+        (6, 6 * 60, {"active": False, "start": 1440 + 30}),
+        (0, 15, {"active": False, "start": 30}),
+        (0, 45, {"active": True, "start": 30}),
+    ],
+)
+def test_parental_curfew_follows_the_evening(parental, weekday, minute, expected):
+    result = parental.evaluate(
+        "([weekday, minute]) => gamingStatusCurfew('21:00', '00:30', { weekday, minute })",
+        [weekday, minute],
+    )
+    assert result == expected
+
+
+def test_parental_game_above_the_rating_limit(parental):
+    text = parental.evaluate(
+        """() => {
+          player("Juno", { current_game: "Doom <b>", rating_exceeded: true, current_game_rating: "M" });
+          rules("Juno");
+          return shown(parental({}));
+        }"""
+    )
+    assert "Doom <b> is above the rating limit (rated M)" in text
+
+
+def test_parental_settings_are_saved_to_their_entities(parental):
+    sent = parental.evaluate(
+        """async () => {
+          player("Juno");
+          rules("Juno", { limit: 100 });
+          const card = parental({ settings: "expanded" });
+          const root = card.shadowRoot;
+          const change = (selector, value) => {
+            const el = root.querySelector(selector);
+            el.focus();
+            el.value = value;
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            el.blur();
+          };
+          pick(card, "More: Weekdays for Juno");
+          change('input[data-key="curfew_weekend"]', "22:30");
+          change('select[data-key="max_age"]', "Ages 10+ (Everyone 10+)");
+          pick(card, "Curfew for Juno");
+          await settle(800);
+          return sent.map(([domain, action, { entity_id, ...data }]) => [action, data]);
+        }"""
+    )
+    assert sorted(sent, key=str) == sorted(
+        [
+            ["set_value", {"value": 105}],
+            ["set_value", {"time": "22:30:00"}],
+            ["select_option", {"option": "Ages 10+ (Everyone 10+)"}],
+            ["turn_off", {}],
+        ],
+        key=str,
+    )
+
+
+def test_parental_list_stays_open_while_a_player_is_in_a_game(parental):
+    result = parental.evaluate(
+        """async () => {
+          player("Juno", { total_daily_hours: 1 });
+          rules("Juno");
+          const card = parental({ settings: "expanded" });
+          const list = card.shadowRoot.querySelector('select[data-key="max_age"]');
+          list.focus();
+          player("Juno", { total_daily_hours: 1.5 });
+          card.hass = hass;
+          const kept = list.isConnected;
+          list.blur();
+          await settle(600);
+          return [kept, shown(card).includes("1h 30m of 2h played")];
+        }"""
+    )
+    assert result == [True, True]
+
+
+def test_parental_typing_a_curfew(parental):
+    parental.evaluate(
+        """() => {
+          player("Juno");
+          rules("Juno");
+          window.card = parental({ settings: "expanded" });
+          0;
+        }"""
+    )
+    field = parental.locator('input[data-key="curfew_weekday"]')
+    field.click(position={"x": 14, "y": 18})
+    for key in "1045PM":
+        parental.keyboard.press(key)
+    assert field.input_value() == "22:45"
+    field.blur()
+    assert parental.evaluate("sent.map(([, , data]) => data.time)") == ["22:45:00"]
+
+
+def test_parental_keeps_the_keyboards_place(parental):
+    label = parental.evaluate(
+        """() => {
+          player("Juno");
+          rules("Juno");
+          const card = parental({});
+          const add = [...card.shadowRoot.querySelectorAll("button")].find((b) => b.innerText === "+30m");
+          add.focus();
+          add.click();
+          return [add.isConnected, card.shadowRoot.activeElement.innerText];
+        }"""
+    )
+    assert label == [False, "+30m"]
+
+
+def test_parental_shows_only_players_with_rules(parental):
+    result = parental.evaluate(
+        """() => {
+          const none = { on: { screen_time: false, curfew: false, ratings: false } };
+          player("Juno"); rules("Juno");
+          player("Maya"); rules("Maya", none);
+          player("Sam", { shared_from: "Alex" });
+          const card = parental({});
+          const names = () => [...card.shadowRoot.querySelectorAll(".name")].map((n) => n.innerText);
+          const before = names();
+          rules("Juno", none);
+          card.hass = hass;
+          const after = names();
+          return [before, after, shown(parental({ show_all_players: true })).includes("Maya")];
+        }"""
+    )
+    assert result == [["Juno"], ["Juno"], True]
+
+
+def test_parental_finds_renamed_entities_on_the_device(parental):
+    text = parental.evaluate(
+        """() => {
+          player("Juno", { total_daily_hours: 1 });
+          setState("switch.kid_limit", { friendly_name: "Juno Screen time limit" }, "on");
+          setState("number.kid_weekday", { friendly_name: "Juno Weekday screen time" }, "180");
+          setState("number.kid_weekend", { friendly_name: "Juno Weekend screen time" }, "180");
+          const ids = ["sensor.gaming_status_juno_master", "switch.kid_limit", "number.kid_weekday", "number.kid_weekend"];
+          window.hass = { ...hass, entities: Object.fromEntries(ids.map((id) => [id, { device_id: "juno" }])) };
+          return shown(parental({}));
+        }"""
+    )
+    assert "1h of 3h played" in text
+
+
+def test_parental_turned_off_and_public_page(parental):
+    result = parental.evaluate(
+        """async () => {
+          setState("switch.gaming_status_enable_parental", {}, "off");
+          player("Juno");
+          const card = parental({});
+          const text = shown(card);
+          pick(card, "Turn On");
+          await settle();
+          window.hass = { ...hass, readOnly: true };
+          return [text, sent[0][1], getComputedStyle(parental({})).display];
+        }"""
+    )
+    assert "turned off for everyone" in result[0]
+    assert result[1:] == ["turn_on", "none"]
+
+
+@pytest.mark.parametrize(
+    ("text", "minutes"),
+    [
+        ("15, 30, 60", [15, 30, 60]),
+        ("10,10, 12, 500000, -5, x", [10]),
+        ("", [15, 30, 60]),
+        (45, [45]),
+    ],
+)
+def test_parental_add_buttons(parental, text, minutes):
+    assert (
+        parental.evaluate("(text) => gamingStatusParentalMinutes(text)", text)
+        == minutes
+    )
+
+
+def test_parental_editor(parental):
+    result = parental.evaluate(
+        """() => {
+          player("Juno");
+          const editor = document.createElement("gaming-status-parental-controls-editor");
+          const saved = [];
+          editor.addEventListener("config-changed", (ev) => saved.push(ev.detail.config));
+          editor.setConfig(Object.freeze({ type: "custom:gaming-status-parental-controls-card" }));
+          editor.hass = hass;
+          document.body.append(editor);
+          for (const [field, value] of [["mode", "single"], ["controls", "none"]]) {
+            const el = editor.shadowRoot.querySelector(`[data-field="${field}"]`);
+            el.value = value;
+            el.dispatchEvent(new Event("change"));
+          }
+          return [saved.at(-1), Boolean(editor.shadowRoot.querySelector('[data-field="settings"]'))];
+        }"""
+    )
+    assert result[0]["single_entity"] == "sensor.gaming_status_juno_master"
+    assert result[0]["controls"] == "none"
+    assert result[1] is False

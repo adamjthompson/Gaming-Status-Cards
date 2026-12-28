@@ -10255,6 +10255,664 @@ class GamingStatusCalendarEditor extends HTMLElement {
 }
 
 // ====================================================================
+// PARENTAL CONTROLS CARD
+// ====================================================================
+// Each player's screen time, curfew, and rating limit for today, with the
+// controls to change them. Everything is read from and written to the
+// integration's own setting entities, which also check who may change them.
+
+const GAMING_STATUS_PARENTAL_SWITCH = "switch.gaming_status_enable_parental";
+// The curfew ends at this hour the next morning, as in the integration.
+const GAMING_STATUS_CURFEW_END = 6;
+
+// key: [domain, end of the default entity ID, end of the default name]
+const GAMING_STATUS_PARENTAL_ENTITIES = {
+  screen_time: ["switch", "parental_screen_time", "screen time limit"],
+  curfew: ["switch", "parental_curfew", "curfew"],
+  ratings: ["switch", "parental_ratings", "rating limit"],
+  time_weekday: ["number", "parental_screen_time_weekday", "weekday screen time"],
+  time_weekend: ["number", "parental_screen_time_weekend", "weekend screen time"],
+  time_extra: ["number", "parental_screen_time_extra", "screen time extra today"],
+  time_warning: ["number", "parental_screen_time_warning", "screen time warning"],
+  time_repeat: ["select", "parental_screen_time_repeat", "screen time reminder interval"],
+  curfew_weekday: ["time", "parental_curfew_weekday", "weekday curfew"],
+  curfew_weekend: ["time", "parental_curfew_weekend", "weekend curfew"],
+  curfew_repeat: ["select", "parental_curfew_repeat", "curfew reminder interval"],
+  max_age: ["select", "parental_max_age", "maximum age rating"],
+};
+const GAMING_STATUS_PARENTAL_RULES = ["screen_time", "curfew", "ratings"];
+
+const GAMING_STATUS_PARENTAL_CONTROLS = [["admins", "Administrators"], ["everyone", "Everyone"], ["none", "No One (Display Only)"]];
+const GAMING_STATUS_PARENTAL_SETTINGS = [["collapsed", "Collapsed"], ["expanded", "Expanded"], ["hidden", "Hidden"]];
+
+// From Material Design Icons.
+const GAMING_STATUS_PARENTAL_ICONS = {
+  account: "M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z",
+  alert: "M13,13H11V7H13M13,17H11V15H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z",
+  chevron: "M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z",
+  close: "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z",
+  curfew: "M17.75,4.09L15.22,6.03L16.13,9.09L13.5,7.28L10.87,9.09L11.78,6.03L9.25,4.09L12.44,4L13.5,1L14.56,4L17.75,4.09M21.25,11L19.61,12.25L20.2,14.23L18.5,13.06L16.8,14.23L17.39,12.25L15.75,11L17.81,10.95L18.5,9L19.19,10.95L21.25,11M18.97,15.95C19.8,15.87 20.69,17.05 20.16,17.8C19.84,18.25 19.5,18.67 19.08,19.07C15.17,23 8.84,23 4.94,19.07C1.03,15.17 1.03,8.83 4.94,4.93C5.34,4.53 5.76,4.17 6.21,3.85C6.96,3.32 8.14,4.21 8.06,5.04C7.79,7.9 8.75,10.87 10.95,13.06C13.14,15.26 16.1,16.22 18.97,15.95M17.33,17.97C14.5,17.81 11.7,16.64 9.53,14.5C7.36,12.31 6.2,9.5 6.04,6.68C3.23,9.82 3.34,14.64 6.35,17.66C9.37,20.67 14.19,20.78 17.33,17.97Z",
+  ratings: "M12,1L3,5V11C3,16.55 6.84,21.74 12,23C17.16,21.74 21,16.55 21,11V5L12,1M12,5A3,3 0 0,1 15,8A3,3 0 0,1 12,11A3,3 0 0,1 9,8A3,3 0 0,1 12,5M17.13,17C15.92,18.85 14.11,20.24 12,20.92C9.89,20.24 8.08,18.85 6.87,17C6.53,16.5 6.24,16 6,15.47C6,13.82 8.71,12.47 12,12.47C15.29,12.47 18,13.79 18,15.47C17.76,16 17.47,16.5 17.13,17Z",
+};
+
+function gamingStatusParentalIcon(name) {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="${GAMING_STATUS_PARENTAL_ICONS[name]}"/></svg>`;
+}
+
+function gamingStatusParentalChoice(options, value) {
+  return options.some(([key]) => key === value) ? value : options[0][0];
+}
+
+// The minutes the add buttons give, from text such as "15, 30, 60". The
+// integration's extra time goes in steps of 5.
+function gamingStatusParentalMinutes(text) {
+  const minutes = String(text === undefined || text === null ? "" : text).split(",")
+    .map(part => Math.round(parseFloat(part) / 5) * 5)
+    .filter(n => n > 0 && n <= 1440);
+  return minutes.length ? [...new Set(minutes)].slice(0, 5) : [15, 30, 60];
+}
+
+// Which entities are on each device. Home Assistant replaces hass.entities
+// only when the registry changes, so this is worked out once each time.
+const GAMING_STATUS_DEVICE_ENTITIES = new WeakMap();
+function gamingStatusDeviceEntities(hass, entityId) {
+  const registry = hass.entities;
+  const device = registry && registry[entityId] && registry[entityId].device_id;
+  if (!device) return [];
+  let byDevice = GAMING_STATUS_DEVICE_ENTITIES.get(registry);
+  if (!byDevice) {
+    byDevice = new Map();
+    for (const id of Object.keys(registry)) {
+      const on = registry[id].device_id;
+      if (!on) continue;
+      if (!byDevice.has(on)) byDevice.set(on, []);
+      byDevice.get(on).push(id);
+    }
+    GAMING_STATUS_DEVICE_ENTITIES.set(registry, byDevice);
+  }
+  return byDevice.get(device) || [];
+}
+
+// {key: entity ID} of a player's parental settings that exist right now. A
+// rule's details exist only while the rule is on.
+function gamingStatusParentalIds(hass, masterId) {
+  const base = masterId.replace(/^sensor\./, "").replace(/_master$/, "");
+  const ids = {};
+  let siblings = null;
+  for (const [key, [domain, suffix, name]] of Object.entries(GAMING_STATUS_PARENTAL_ENTITIES)) {
+    const usual = `${domain}.${base}_${suffix}`;
+    if (hass.states[usual]) { ids[key] = usual; continue; }
+    // One that was given another ID is still on the same device.
+    siblings = siblings || gamingStatusDeviceEntities(hass, masterId);
+    const found = siblings.find(id => id.startsWith(`${domain}.`) && hass.states[id]
+      && String(hass.states[id].attributes.friendly_name || "").toLowerCase().endsWith(name));
+    if (found) ids[key] = found;
+  }
+  return ids;
+}
+
+// The time now in Home Assistant's time zone: minutes since midnight, and
+// the day of the week (0 is Sunday).
+function gamingStatusParentalNow(hass) {
+  const now = new Date();
+  const { weekday } = gamingStatusToday(hass, now);
+  const tz = gamingStatusTimeZone(hass);
+  if (tz) {
+    try {
+      const p = gamingStatusZoneParts(tz, now.getTime());
+      return { weekday, minute: p.h * 60 + p.min };
+    } catch (e) { /* unrecognized time zone -- use the browser's */ }
+  }
+  return { weekday, minute: now.getHours() * 60 + now.getMinutes() };
+}
+
+// The curfew in force, or else the next one within a day, as minutes since
+// midnight: {active, start}. A curfew belongs to the evening it starts on,
+// and a time before 6:00 means after midnight that night.
+function gamingStatusCurfew(weekdayTime, weekendTime, now) {
+  let next = null;
+  for (const day of [-1, 0]) {
+    const night = (now.weekday + day + 7) % 7;
+    const time = /^(\d{1,2}):(\d{2})/.exec((night === 0 || night === 6 ? weekendTime : weekdayTime) || "");
+    if (!time) continue;
+    const start = (+time[1] >= GAMING_STATUS_CURFEW_END ? day : day + 1) * 1440 + +time[1] * 60 + +time[2];
+    const end = (day + 1) * 1440 + GAMING_STATUS_CURFEW_END * 60;
+    if (start <= now.minute && now.minute < end) return { active: true, start };
+    if (start > now.minute && (!next || start < next.start)) next = { active: false, start };
+  }
+  return next;
+}
+
+function gamingStatusParentalClock(hass, minutes) {
+  const locale = hass.locale || {};
+  const hour12 = { 12: true, 24: false }[locale.time_format];
+  const inDay = ((minutes % 1440) + 1440) % 1440;
+  return new Date(2000, 0, 1, Math.floor(inDay / 60), inDay % 60)
+    .toLocaleTimeString(locale.time_format === "system" ? undefined : locale.language, { hour: "numeric", minute: "2-digit", hour12 });
+}
+
+class GamingStatusParentalControlsCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    // Changes on their way to Home Assistant, by entity ID: the card shows
+    // them right away instead of waiting for the entity.
+    this._pending = new Map();
+    this._errors = new Map();
+    this._open = new Map();
+    this._shown = new Set();
+  }
+
+  static getConfigElement() { return document.createElement("gaming-status-parental-controls-editor"); }
+
+  static getStubConfig() {
+    return { title: "Parental Controls", mode: "all", single_entity: "", selected_entities: "" };
+  }
+
+  setConfig(config) {
+    this.config = {
+      title: "",
+      mode: "all",
+      show_all_players: false,
+      controls: "admins",
+      settings: "collapsed",
+      add_minutes: "15, 30, 60",
+      ...config,
+      entities_pattern: GAMING_STATUS_DEFAULT_ENTITIES_PATTERN,
+    };
+    this._open.clear();
+    this._shown.clear();
+    this._lastHash = null;
+    if (this._hass) this.hass = this._hass;
+  }
+
+  getCardSize() { return 4; }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this.config) return;
+    // The public page is for looking, and these are a family's rules.
+    this.hidden = Boolean(hass.readOnly);
+    if (hass.readOnly) return;
+    for (const [id, change] of this._pending) {
+      if (change.sent && this._saved(id) === change.value) this._pending.delete(id);
+    }
+    this._players = this._findPlayers();
+    const ids = this._players.flatMap(p => [p.id, ...Object.values(p.ids)]);
+    const hash = [
+      gamingStatusEntityHash(hass, [GAMING_STATUS_PARENTAL_SWITCH, ...ids]),
+      gamingStatusParentalNow(hass).minute, gamingStatusTodayKey(hass),
+      this._canControl(), Boolean(hass.themes && hass.themes.darkMode),
+    ].join("|");
+    if (this._lastHash === hash) return;
+    this._lastHash = hash;
+    this._renderUnlessInUse();
+  }
+
+  _findPlayers() {
+    const hass = this._hass;
+    const all = gamingStatusLeaderboardEntityIds(hass, this.config)
+      // A friend's players follow the rules of their own Home Assistant.
+      .filter(id => hass.states[id] && !gamingStatusSharedFrom(hass.states[id]))
+      .map(id => ({
+        id,
+        name: gamingStatusCleanPlayerName(hass.states[id].attributes.friendly_name || id),
+        ids: gamingStatusParentalIds(hass, id),
+      }))
+      .filter(p => GAMING_STATUS_PARENTAL_RULES.some(rule => p.ids[rule]));
+    if (this.config.mode !== "selected") all.sort((a, b) => a.name.localeCompare(b.name));
+    if (this.config.mode !== "all" || gamingStatusPickerOn({ show_window_picker: this.config.show_all_players })) return all;
+    // Only the players with a rule. One stays after its last rule is turned
+    // off, so that turning it back on doesn't mean looking for the player.
+    for (const p of all) {
+      if (GAMING_STATUS_PARENTAL_RULES.some(rule => this._value(p.ids[rule]) === "on")) this._shown.add(p.id);
+    }
+    const ruled = all.filter(p => this._shown.has(p.id));
+    return ruled.length ? ruled : all;
+  }
+
+  _canControl() {
+    const who = gamingStatusParentalChoice(GAMING_STATUS_PARENTAL_CONTROLS, this.config.controls);
+    return who === "everyone" || (who === "admins" && Boolean(this._hass.user && this._hass.user.is_admin));
+  }
+
+  // An entity's saved value: a number, "HH:MM", or text; null when unknown.
+  _saved(id) {
+    const state = id && this._hass.states[id];
+    if (!state || ["unknown", "unavailable"].includes(state.state)) return null;
+    if (id.startsWith("number.")) return gamingStatusNum(state.state);
+    return id.startsWith("time.") ? state.state.slice(0, 5) : state.state;
+  }
+
+  _value(id) {
+    return this._pending.has(id) ? this._pending.get(id).value : this._saved(id);
+  }
+
+  // Saves a value. A wait lets several quick selections become one change.
+  _change(player, id, value, wait = 0) {
+    if (!id || !this._canControl()) return;
+    const last = this._pending.get(id);
+    if (last) clearTimeout(last.timer);
+    const change = { value, sent: false };
+    change.send = async () => {
+      clearTimeout(change.timer);
+      change.send = null;
+      change.sent = true;
+      const domain = id.split(".")[0];
+      const [action, data] = {
+        switch: [value === "on" ? "turn_on" : "turn_off", {}],
+        number: ["set_value", { value }],
+        time: ["set_value", { time: `${value}:00` }],
+        select: ["select_option", { option: value }],
+      }[domain];
+      const done = () => {
+        if (this._pending.get(id) === change) this._pending.delete(id);
+        this._refresh();
+      };
+      try {
+        await this._hass.callService(domain, action, { entity_id: id, ...data });
+        this._errors.delete(player);
+        // Usually the entity has changed by now. If it hasn't, go back to
+        // what Home Assistant says rather than showing a guess.
+        setTimeout(done, 5000);
+      } catch (error) {
+        this._errors.set(player, (error && error.message) || "Home Assistant didn't accept the change.");
+        done();
+      }
+    };
+    this._pending.set(id, change);
+    if (wait) change.timer = setTimeout(() => change.send(), wait);
+    else change.send();
+    this._refresh();
+  }
+
+  _refresh() {
+    this._lastHash = null;
+    this.hass = this._hass;
+  }
+
+  // Drawing replaces every field, which would close an open list or take the
+  // cursor out of a time being typed, so it waits until the field is left.
+  // activeElement can't tell: it's briefly null while a time field moves from
+  // the hour to the minutes.
+  _renderUnlessInUse() {
+    if (this._field && this._field.isConnected) this._renderDue = true;
+    else this._render();
+  }
+
+  _ensureShell() {
+    if (this._contentEl) return;
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host([hidden]) { display: none; }
+        ha-card { display: block; padding: 16px; color: var(--primary-text-color, #ddd); border-radius: var(--ha-card-border-radius, 12px); background: var(--ha-card-background, var(--card-background-color, #1e1e1e)); }
+        #title { padding-bottom: 12px; font-size: 20px; font-weight: 400; letter-spacing: -0.012em; line-height: 32px; color: var(--ha-card-header-color, var(--primary-text-color)); }
+        #content { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 12px; align-items: start; }
+        svg { display: block; flex: none; width: 18px; height: 18px; }
+        button, select, input { font: inherit; color: inherit; }
+        button { border: 0; background: transparent; cursor: pointer; }
+        button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline-offset: 1px; }
+        #content.even { align-items: stretch; }
+        .player { display: flex; flex-direction: column; box-sizing: border-box; min-width: 0; padding: 12px; border-radius: 4px; background: var(--gs-fill); }
+        .head { display: flex; align-items: center; gap: 12px; }
+        .avatar { position: relative; display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 4px; overflow: hidden; background: var(--gs-fill); color: var(--secondary-text-color, #888); }
+        .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+        .who { flex: 1; min-width: 0; }
+        .name { font-size: 16px; font-weight: 500; line-height: 22px; }
+        .name, .now { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .now, .foot, .hint { font-size: 13px; line-height: 18px; color: var(--secondary-text-color, #888); }
+        .left { flex: none; text-align: right; font-size: 13px; line-height: 18px; color: var(--secondary-text-color, #888); }
+        .left b { display: block; font-size: 20px; font-weight: 500; line-height: 24px; color: var(--primary-text-color, #ddd); font-variant-numeric: tabular-nums; }
+        .over .left b { color: var(--error-color, #db4437); }
+        .bar { position: relative; height: 8px; margin: 12px 0 6px; border-radius: 4px; overflow: hidden; background: var(--divider-color, rgba(128,128,128,0.4)); }
+        .bar i { display: block; height: 100%; border-radius: 4px; background: var(--primary-color, #03a9f4); }
+        .soon .bar i { background: var(--warning-color, #ffa600); }
+        .over .bar i { background: var(--error-color, #db4437); }
+        .bar u { position: absolute; top: 0; width: 2px; height: 100%; background: var(--primary-text-color, #ddd); }
+        .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; min-height: 24px; }
+        .extra { display: flex; align-items: center; }
+        .extra button { display: grid; place-items: center; width: 28px; height: 28px; margin: -2px -5px -2px 0; padding: 0; border-radius: 4px; }
+        .extra svg { width: 16px; height: 16px; }
+        .add { display: flex; gap: 8px; margin: 8px 0 4px; }
+        .add button, .message button { flex: 1; min-height: 40px; padding: 0 8px; border-radius: 4px; background: var(--gs-fill-strong); font-size: 14px; font-weight: 500; white-space: nowrap; }
+        .add button:hover, .message button:hover, .step button:hover, .extra button:hover { background: var(--gs-fill-hover); }
+        .rules { display: grid; gap: 4px; margin: 12px 0 8px; font-size: 14px; line-height: 20px; }
+        .rules div { display: flex; gap: 8px; align-items: flex-start; }
+        .rules svg { margin-top: 1px; color: var(--secondary-text-color, #888); }
+        .rules .soon svg { color: var(--warning-color, #ffa600); }
+        .rules .over svg, .error svg { color: var(--error-color, #db4437); }
+        .error { display: flex; gap: 8px; margin: 4px 0 8px; font-size: 14px; line-height: 20px; }
+        .more { display: flex; align-items: center; justify-content: space-between; width: calc(100% + 24px); flex: none; min-height: 40px; margin: auto -12px -12px; padding: 0 12px; font-size: 14px; color: var(--secondary-text-color, #888); }
+        .more svg { width: 20px; height: 20px; }
+        .more[aria-expanded="true"] { margin-bottom: 0; }
+        .more[aria-expanded="true"] svg { transform: rotate(180deg); }
+        fieldset { min-width: 0; margin: 0; padding: 8px 0; border: 0; border-top: 1px solid var(--divider-color, rgba(128,128,128,0.4)); }
+        fieldset:last-child { padding-bottom: 0; }
+        .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; font-size: 14px; }
+        .row > span:first-child { min-width: 0; }
+        .rule { font-weight: 500; }
+        .switch { position: relative; flex: none; width: 40px; height: 32px; margin: 0; padding: 0; }
+        .switch::before { content: ""; position: absolute; inset: 6px 0; border-radius: 10px; background: var(--gs-off); }
+        .switch::after { content: ""; position: absolute; top: 9px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
+        .switch[aria-checked="true"]::before { background: var(--primary-color, #03a9f4); }
+        .switch[aria-checked="true"]::after { transform: translateX(20px); }
+        .step { display: flex; align-items: center; flex: none; }
+        .step button { width: 36px; height: 36px; padding: 0; border-radius: 4px; background: var(--gs-fill-strong); font-size: 20px; line-height: 36px; }
+        .step button:disabled { opacity: 0.4; cursor: default; }
+        .step output { min-width: 68px; text-align: center; font-variant-numeric: tabular-nums; }
+        select, input { box-sizing: border-box; min-width: 0; max-width: 62%; height: 36px; padding: 0 8px; border: 1px solid var(--divider-color, rgba(128,128,128,0.4)); border-radius: 4px; background: var(--secondary-background-color, transparent); font-size: 14px; }
+        .hint { padding-bottom: 6px; }
+        .message { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 14px; line-height: 20px; color: var(--secondary-text-color, #888); }
+        .message button { flex: none; padding: 0 16px; color: var(--primary-text-color, #ddd); }
+        @media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
+      </style>
+      <ha-card><div id="title"></div><div id="content"></div></ha-card>`;
+    this._titleEl = this.shadowRoot.getElementById("title");
+    this._contentEl = this.shadowRoot.getElementById("content");
+    const tint = (percent) => `color-mix(in srgb, var(--primary-text-color, #ddd) ${percent}%, transparent)`;
+    for (const [name, percent] of [["fill", 5], ["fill-strong", 10], ["fill-hover", 18], ["off", 35]]) {
+      this._contentEl.style.setProperty(`--gs-${name}`, tint(percent));
+    }
+    this._contentEl.addEventListener("click", (ev) => {
+      const el = ev.target.closest("button[data-do]");
+      if (el) this._select(el);
+    });
+    this._contentEl.addEventListener("change", (ev) => {
+      const el = ev.target;
+      const player = this._playerOf(el);
+      if (!player || !el.dataset.key) return;
+      const id = player.ids[el.dataset.key];
+      if (el.type !== "time") { this._change(player.id, id, el.value); return; }
+      // A time field reports every part as it's typed, so 9:30 PM can pass
+      // through 9:03 AM. Wait for a pause, or for the field to be left.
+      if (el.value) this._change(player.id, id, el.value, 1500);
+    });
+    this._contentEl.addEventListener("focusin", (ev) => {
+      this._field = ev.target.matches("select, input") ? ev.target : null;
+    });
+    this._contentEl.addEventListener("focusout", (ev) => {
+      this._field = null;
+      if (ev.target.type === "time") {
+        const player = this._playerOf(ev.target);
+        const change = player && this._pending.get(player.ids[ev.target.dataset.key]);
+        if (change && change.send) change.send();
+      }
+      // Leaving a field is often the start of selecting a button, which
+      // mustn't be replaced before the selection reaches it.
+      clearTimeout(this._focusTimer);
+      this._focusTimer = setTimeout(() => {
+        if (this._renderDue) this._renderUnlessInUse();
+      }, 500);
+    });
+    // The icon behind a picture that doesn't load is shown instead.
+    this._contentEl.addEventListener("error", (ev) => {
+      if (ev.target.tagName === "IMG") ev.target.remove();
+    }, true);
+  }
+
+  _playerOf(el) {
+    const box = el.closest("[data-player]");
+    return box && this._players.find(p => p.id === box.dataset.player);
+  }
+
+  _select(el) {
+    if (el.dataset.do === "enable") {
+      this._change("", GAMING_STATUS_PARENTAL_SWITCH, "on");
+      return;
+    }
+    const player = this._playerOf(el);
+    if (!player) return;
+    const { key } = el.dataset;
+    const id = player.ids[key];
+    if (el.dataset.do === "settings") {
+      this._open.set(player.id, !this._isOpen(player));
+      this._render();
+    } else if (el.dataset.do === "switch") {
+      this._change(player.id, id, this._value(id) === "on" ? "off" : "on");
+    } else if (el.dataset.do === "add") {
+      const extra = (this._value(id) || 0) + Number(el.dataset.minutes);
+      this._change(player.id, id, Math.min(1440, extra), 400);
+    } else if (el.dataset.do === "clear") {
+      this._change(player.id, id, 0);
+    } else if (el.dataset.do === "step") {
+      const { step, max } = this._stepOf(key);
+      const now = this._value(id) || 0;
+      // To the next whole step, wherever it is now.
+      const next = Number(el.dataset.by) > 0 ? (Math.floor(now / step) + 1) * step : (Math.ceil(now / step) - 1) * step;
+      this._change(player.id, id, Math.max(0, Math.min(max, next)), 700);
+    }
+  }
+
+  _stepOf(key) { return key === "time_warning" ? { step: 5, max: 120 } : { step: 15, max: 1440 }; }
+
+  _isOpen(player) {
+    return this._open.has(player.id) ? this._open.get(player.id)
+      : gamingStatusParentalChoice(GAMING_STATUS_PARENTAL_SETTINGS, this.config.settings) === "expanded";
+  }
+
+  _render() {
+    this._ensureShell();
+    this._renderDue = false;
+    this._titleEl.textContent = this.config.title || "";
+    this._titleEl.style.display = this.config.title ? "" : "none";
+    this._contentEl.style.colorScheme = this._hass.themes && this._hass.themes.darkMode === false ? "light" : "dark";
+    // Drawing replaces the button that was selected, so the keyboard's place
+    // is found again afterward.
+    const active = this.shadowRoot.activeElement;
+    const place = active && active.dataset.place;
+    this._contentEl.innerHTML = this._messageHTML() || this._players.map(p => this._playerHTML(p)).join("");
+    // Level with each other, until one is opened and is much taller.
+    this._contentEl.classList.toggle("even", !this._contentEl.querySelector('[aria-expanded="true"]'));
+    if (place) {
+      const again = [...this._contentEl.querySelectorAll("[data-place]")].find(el => el.dataset.place === place);
+      if (again) again.focus({ preventScroll: true });
+    }
+  }
+
+  _messageHTML() {
+    const enabled = this._value(GAMING_STATUS_PARENTAL_SWITCH);
+    const error = this._errors.has("") ? this._errorHTML("") : "";
+    if (enabled === "off") {
+      return `<div class="message"><span>Parental controls are turned off for everyone.</span>${this._canControl() ? `<button type="button" data-do="enable" data-place="enable">Turn On</button>` : ""}${error}</div>`;
+    }
+    if (this._players.length) return "";
+    const text = this.config.mode === "all"
+      ? (enabled === "on" ? "Players appear here about 30 seconds after parental controls are turned on." : "Turn on parental controls in the Gaming Status settings to use this card.")
+      : "None of the selected players can have parental controls. Check the players in the card's settings.";
+    return `<div class="message"><span>${text}</span></div>`;
+  }
+
+  _errorHTML(player) {
+    return `<div class="error" role="alert">${gamingStatusParentalIcon("alert")}<span>${gamingStatusEscapeHTML(this._errors.get(player))}</span></div>`;
+  }
+
+  // Today's screen time, worked out from the settings, so that a change
+  // shows right away instead of when the player's sensor next updates.
+  _screenTime(player) {
+    const attrs = this._hass.states[player.id].attributes;
+    const { weekday } = gamingStatusParentalNow(this._hass);
+    const usual = this._value(player.ids[weekday === 0 || weekday === 6 ? "time_weekend" : "time_weekday"]);
+    const extra = this._value(player.ids.time_extra) || 0;
+    const before = gamingStatusNum(attrs.daily_play_limit_minutes);
+    const remaining = gamingStatusNum(attrs.remaining_play_time_minutes);
+    return {
+      on: this._value(player.ids.screen_time) === "on",
+      extra,
+      usual: usual === null ? Math.max(0, before - extra) : usual,
+      limit: usual === null ? before : Math.min(1440, usual + extra),
+      // The remaining time stops at 0, so it can't say how far over it is.
+      spent: remaining > 0 && before >= remaining ? before - remaining : Math.round(gamingStatusNum(attrs.total_daily_hours) * 60),
+    };
+  }
+
+  _playerHTML(player) {
+    const esc = gamingStatusEscapeHTML;
+    const attrs = this._hass.states[player.id].attributes;
+    const control = this._canControl();
+    const value = (key) => this._value(player.ids[key]);
+    const hm = (minutes) => gamingStatusHoursMinutes(minutes * 60);
+    const time = this._screenTime(player);
+    const game = typeof attrs.current_game === "string" ? attrs.current_game : "";
+    const left = time.limit - time.spent;
+    const tone = !time.on ? "" : left <= 0 ? "over" : left <= Math.max(5, value("time_warning") || 0) ? "soon" : "";
+    const picture = gamingStatusArtUrl(attrs.entity_picture);
+    const button = (action, key, text, label, extra = "") =>
+      `<button type="button" data-do="${action}" data-key="${key}" data-place="${esc(`${player.id} ${action} ${key} ${label}`)}" aria-label="${esc(label)}" ${extra}>${text}</button>`;
+
+    let head = "", bar = "";
+    if (time.on) {
+      head = left > 0 ? `<b>${hm(left)}</b>left today` : left === 0 ? "<b>0m</b>left today" : `<b>${hm(-left)}</b>over today`;
+      const percent = time.limit ? Math.min(100, (time.spent / time.limit) * 100) : 100;
+      bar = `
+        <div class="bar" role="progressbar" aria-label="Screen time used today" aria-valuemin="0" aria-valuemax="${time.limit}" aria-valuenow="${Math.min(time.spent, time.limit)}" aria-valuetext="${hm(time.spent)} of ${hm(time.limit)}">
+          <i style="width: ${percent}%"></i>${time.extra && time.limit ? `<u style="left: calc(${(time.usual / time.limit) * 100}% - 1px)" title="Usual limit"></u>` : ""}
+        </div>
+        <div class="foot"><span>${hm(time.spent)} of ${hm(time.limit)} played</span>${time.extra
+          ? `<span class="extra">${hm(time.extra)} extra today${control ? button("clear", "time_extra", gamingStatusParentalIcon("close"), `Take back ${player.name}'s extra time`, `title="Take back the extra time"`) : ""}</span>` : ""}</div>
+        ${control && player.ids.time_extra ? `<div class="add">${gamingStatusParentalMinutes(this.config.add_minutes)
+          .map(n => button("add", "time_extra", `+${hm(n)}`, `Give ${player.name} ${n} more minutes today`, `data-minutes="${n}"`)).join("")}</div>` : ""}`;
+    } else {
+      head = `<b>${hm(time.spent)}</b>played today`;
+    }
+
+    return `
+      <div class="player ${tone}" data-player="${esc(player.id)}" role="group" aria-label="${esc(player.name)}">
+        <div class="head">
+          <div class="avatar">${gamingStatusParentalIcon("account")}${picture ? `<img src="${esc(picture)}" alt="">` : ""}</div>
+          <div class="who"><div class="name">${esc(player.name)}</div><div class="now">${game ? `Playing ${esc(game)}` : "Not playing"}</div></div>
+          <div class="left">${head}</div>
+        </div>
+        ${bar}
+        ${this._rulesHTML(player, value, game, attrs)}
+        ${this._errors.has(player.id) ? this._errorHTML(player.id) : ""}
+        ${control ? this._settingsHTML(player, value, button) : ""}
+      </div>`;
+  }
+
+  // What the curfew and the rating limit mean right now.
+  _rulesHTML(player, value, game, attrs) {
+    const esc = gamingStatusEscapeHTML;
+    const hass = this._hass;
+    const lines = [];
+    if (value("curfew") === "on") {
+      const now = gamingStatusParentalNow(hass);
+      const curfew = gamingStatusCurfew(value("curfew_weekday"), value("curfew_weekend"), now);
+      if (curfew && curfew.active) {
+        lines.push(game
+          ? ["curfew", "over", `Playing past the ${gamingStatusParentalClock(hass, curfew.start)} curfew`]
+          : ["curfew", "", `Curfew until ${gamingStatusParentalClock(hass, GAMING_STATUS_CURFEW_END * 60)}`]);
+      } else if (curfew) {
+        const wait = curfew.start - now.minute;
+        lines.push(["curfew", game && wait <= 60 ? "soon" : "",
+          `Curfew at ${gamingStatusParentalClock(hass, curfew.start)}${wait <= 60 ? `, in ${gamingStatusHoursMinutes(wait * 60)}` : ""}`]);
+      } else {
+        lines.push(["curfew", "", "Curfew is on"]);
+      }
+    }
+    if (value("ratings") === "on") {
+      const age = value("max_age");
+      if (game && (attrs.rating_exceeded === true)) {
+        const rating = typeof attrs.current_game_rating === "string" ? attrs.current_game_rating : "";
+        lines.push(["ratings", "over", `${game} is above the rating limit${rating ? ` (rated ${rating})` : ""}`]);
+      } else {
+        lines.push(["ratings", "", age ? `Games up to ${age.replace(/^Ages/, "ages")}` : "Rating limit is on"]);
+      }
+    }
+    return lines.length ? `<div class="rules">${lines.map(([icon, tone, text]) =>
+      `<div class="${tone}">${gamingStatusParentalIcon(icon)}<span>${esc(text)}</span></div>`).join("")}</div>` : "";
+  }
+
+  _settingsHTML(player, value, button) {
+    if (gamingStatusParentalChoice(GAMING_STATUS_PARENTAL_SETTINGS, this.config.settings) === "hidden") return "";
+    const esc = gamingStatusEscapeHTML;
+    const open = this._isOpen(player);
+    const more = `<button type="button" class="more" data-do="settings" data-place="${esc(player.id)} settings" aria-expanded="${open}"><span>Edit Rules</span>${gamingStatusParentalIcon("chevron")}</button>`;
+    if (!open) return more;
+    const row = (label, control) => `<div class="row"><span>${label}</span>${control}</div>`;
+    const field = (key, label, attrs) => `data-key="${key}" data-place="${esc(`${player.id} field ${key}`)}" aria-label="${esc(`${label} for ${player.name}`)}" ${attrs || ""}`;
+    const step = (key, label) => {
+      if (value(key) === null) return "";
+      const minutes = value(key);
+      return row(label, `<span class="step">${button("step", key, "−", `Less: ${label} for ${player.name}`, `data-by="-1" ${minutes <= 0 ? "disabled" : ""}`)}<output>${gamingStatusHoursMinutes(minutes * 60)}</output>${button("step", key, "+", `More: ${label} for ${player.name}`, `data-by="1" ${minutes >= this._stepOf(key).max ? "disabled" : ""}`)}</span>`);
+    };
+    const clock = (key, label) => value(key) === null ? "" : row(label, `<input type="time" ${field(key, label)} value="${esc(value(key))}">`);
+    const list = (key, label) => {
+      if (value(key) === null) return "";
+      const options = this._hass.states[player.ids[key]].attributes.options || [value(key)];
+      return row(label, `<select ${field(key, label)}>${options.map(o => `<option ${o === value(key) ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`);
+    };
+    const rule = (key, label, details) => {
+      if (!player.ids[key]) return "";
+      const on = value(key) === "on";
+      const rows = on ? details() : "";
+      return `<fieldset>
+        <div class="row rule"><span>${label}</span>${button("switch", key, "", `${label} for ${player.name}`, `class="switch" role="switch" aria-checked="${on}"`)}</div>
+        ${on && !rows ? `<div class="hint">These settings appear in about 30 seconds.</div>` : rows}
+      </fieldset>`;
+    };
+    return `${more}
+      ${rule("screen_time", "Screen Time Limit", () => step("time_weekday", "Weekdays") + step("time_weekend", "Weekends") + step("time_warning", "Warn before the limit") + list("time_repeat", "Reminders"))}
+      ${rule("curfew", "Curfew", () => clock("curfew_weekday", "Weekdays") + clock("curfew_weekend", "Weekends") + list("curfew_repeat", "Reminders"))}
+      ${rule("ratings", "Rating Limit", () => list("max_age", "Highest rating"))}`;
+  }
+}
+
+class GamingStatusParentalControlsEditor extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: "open" }); }
+
+  setConfig(config) {
+    this._config = { ...config };
+    this.render();
+  }
+
+  set hass(hass) {
+    const firstLoad = !this._hass;
+    this._hass = hass;
+    if (firstLoad) this.render();
+  }
+
+  _save(config) {
+    this._config = config;
+    this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
+  }
+
+  render() {
+    if (!this._hass || !this._config) return;
+    const esc = gamingStatusEscapeHTML;
+    const players = gamingStatusGetOwnPlayerEntities(this._hass);
+    const defaulted = gamingStatusDefaultSingleEntity(this._config, players);
+    if (defaulted) this._save(defaulted);
+    const c = this._config;
+    const mode = c.mode || "all";
+    const settings = gamingStatusParentalChoice(GAMING_STATUS_PARENTAL_SETTINGS, c.settings);
+    const controls = gamingStatusParentalChoice(GAMING_STATUS_PARENTAL_CONTROLS, c.controls);
+    const options = (list, current) => list.map(([v, t]) => `<option value="${v}" ${current === v ? "selected" : ""}>${t}</option>`).join("");
+    this.shadowRoot.innerHTML = `
+      <style>
+        .container { display: flex; flex-direction: column; gap: 15px; color: var(--primary-text-color); }
+        select, input { width: 100%; padding: 8px; background: var(--secondary-background-color); color: var(--primary-text-color); border: 1px solid var(--divider-color); border-radius: 4px; box-sizing: border-box; }
+        label { display: flex; flex-direction: column; gap: 5px; font-weight: 600; }
+        .helper-text { font-size: 12px; font-weight: normal; color: var(--secondary-text-color); margin-top: 2px; }
+      </style>
+      <div class="container">
+        <label>Card Title (Optional)<input type="text" data-field="title" value="${esc(c.title || "")}"></label>
+        <label>Player Filter<select data-field="mode">${options([["all", "All Tracked Players"], ["single", "Single Player"], ["selected", "Selected Players"]], mode)}</select></label>
+        ${mode === "single" ? `<label>Select Player<select data-field="single_entity">${gamingStatusPlayerOptionsHTML(players, c.single_entity, esc)}</select></label>` : ""}
+        ${mode === "selected" ? `<label>Selected Entities<input type="text" data-field="selected_entities" value="${esc(c.selected_entities || "")}" placeholder="player1, player2, player3"><span class="helper-text">Comma-separated player names (or full entity IDs), in the order to show them.</span></label>` : ""}
+        ${mode === "all" ? `<label>Players Without Rules<select data-field="show_all_players">${gamingStatusPickerOptionsHTML(c, "show_all_players")}</select><span class="helper-text">Also show players who have no screen time limit, curfew, or rating limit.</span></label>` : ""}
+        <label>Who Can Use the Controls<select data-field="controls">${options(GAMING_STATUS_PARENTAL_CONTROLS, controls)}</select><span class="helper-text">Everyone else sees the time and rules without the controls. Gaming Status also refuses changes from people who aren't administrators, unless you've allowed them in its settings.</span></label>
+        ${controls === "none" ? "" : `<label>Add Time Buttons<input type="text" data-field="add_minutes" value="${esc(gamingStatusParentalMinutes(c.add_minutes).join(", "))}"><span class="helper-text">Up to five amounts, in minutes, in steps of 5. Extra time is for today only.</span></label>
+        <label>Edit Rules Section<select data-field="settings">${options(GAMING_STATUS_PARENTAL_SETTINGS, settings)}</select><span class="helper-text">The section for changing each player's rules.</span></label>`}
+      </div>`;
+    this.shadowRoot.querySelectorAll("[data-field]").forEach(el => el.addEventListener("change", () => {
+      const field = el.dataset.field;
+      this._save({ ...this._config, [field]: field === "show_all_players" ? el.value === "true" : el.value });
+      this.render();
+    }));
+  }
+}
+
+// ====================================================================
 // GAME DETAILS POP-UP
 // ====================================================================
 // Selecting a game on the Leaderboard, Recent Activity, Completion Tracker,
@@ -10620,6 +11278,7 @@ for (const [cls, min_columns, min_rows] of [
   [GamingStatusLibraryCard, 6, 4],
   [GamingStatusGamercardCard, 9, 3],
   [GamingStatusCalendarCard, 6, 4],
+  [GamingStatusParentalControlsCard, 6, 3],
 ]) {
   cls.prototype.getGridOptions = () => ({ columns: 12, rows: "auto", min_columns, min_rows });
   const setConfig = cls.prototype.setConfig;
@@ -10703,6 +11362,10 @@ gamingStatusDefine("gaming-status-gamercard-editor", GamingStatusGamercardEditor
 gamingStatusDefine("gaming-status-calendar-card", GamingStatusCalendarCard);
 gamingStatusDefine("gaming-status-calendar-editor", GamingStatusCalendarEditor);
 
+// Card 17
+gamingStatusDefine("gaming-status-parental-controls-card", GamingStatusParentalControlsCard);
+gamingStatusDefine("gaming-status-parental-controls-editor", GamingStatusParentalControlsEditor);
+
 // Card 3 (merged: Weekly Hours + Weekly Games)
 gamingStatusDefine("gaming-status-weekly-activity-card", GamingStatusWeeklyActivityCard);
 gamingStatusDefine("gaming-status-weekly-activity-editor", GamingStatusWeeklyActivityEditor);
@@ -10760,6 +11423,13 @@ gamingStatusAddCustomCard({
   name: "Gaming Status - Year Calendar",
   preview: true,
   description: "A year of days shaded by hours played. Select a day to see its sessions."
+});
+
+gamingStatusAddCustomCard({
+  type: "gaming-status-parental-controls-card",
+  name: "Gaming Status - Parental Controls",
+  preview: true,
+  description: "Each player's screen time, curfew, and rating limit for today, with buttons for giving more time."
 });
 
 gamingStatusAddCustomCard({
