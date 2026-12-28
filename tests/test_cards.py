@@ -239,3 +239,389 @@ def test_history_that_went_stale_while_closed_is_asked_for_again(page):
     assert page.evaluate("asked()") == 1
     page.evaluate("document.body.append(card); card.hass = hass")
     assert page.evaluate("asked()") == 2
+
+
+HOUR = 3600
+DETAILS = {
+    "entity_id": "sensor.gaming_status_maya_master",
+    "game": "Hades",
+    "saved_since": "2025-11-02",
+    "playing_now": False,
+    "total_seconds": 30 * HOUR,
+    "session_count": 12,
+    "platforms": {"Steam": 20 * HOUR, "Xbox": 10 * HOUR},
+    "first_session": {"start": "2025-11-02T18:00:00+00:00", "platform": "Steam"},
+    "last_session": {
+        "start": "2026-01-09T18:00:00+00:00",
+        "seconds": 2 * HOUR,
+        "platform": "Xbox",
+    },
+    "longest_session": {"start": "2025-12-05T18:00:00+00:00", "seconds": 5 * HOUR},
+    "unit": "month",
+    "bars": [
+        {"start": "2025-11-01", "end": "2025-11-30", "seconds": 10 * HOUR},
+        {"start": "2025-12-01", "end": "2025-12-31", "seconds": 18 * HOUR},
+        {"start": "2026-01-01", "end": "2026-01-31", "seconds": 2 * HOUR},
+    ],
+    "achievement_count": 12,
+    "achievements": [
+        {
+            "name": f"Win {n}",
+            "description": "<b>Escape</b>",
+            "platform": "Steam",
+            "tier": None,
+            "icon_url": None,
+            "unlocked_at": "2025-12-05T18:00:00+00:00",
+        }
+        for n in range(12)
+    ],
+    "library": [
+        {
+            "platform": "steam",
+            "achievements_earned": 12,
+            "achievements_total": 49,
+            "percent": 24.5,
+            "playtime_hours": 61.2,
+        }
+    ],
+    "cover_art": "/local/gaming_status_cache/hades_grid.png",
+    "logo_art": "/local/gaming_status_cache/hades_logo.png",
+}
+
+SESSIONS = """
+window.playing = (name, extra = {}) => player(name, { recent_sessions: [
+  { game: "Hades", platform: "Steam", platform_key: "steam", duration_seconds: 3600,
+    start_time: new Date().toISOString(), date: gamingStatusTodayKey(hass) }], ...extra });
+window.details = (card) => {
+  const host = [...card.shadowRoot.children].find((el) => el.shadowRoot);
+  return host ? host.shadowRoot : null;
+};
+true;
+"""
+
+
+@pytest.fixture
+def pop_up(page):
+    """A Recent Activity card with one of Maya's sessions of Hades."""
+    # Only the logo loads.
+    page.route(
+        "**/hades_logo.png",
+        lambda route: route.fulfill(
+            content_type="image/svg+xml",
+            body='<svg xmlns="http://www.w3.org/2000/svg" width="90" height="30"/>',
+        ),
+    )
+    page.evaluate(SESSIONS)
+    page.evaluate(
+        """(answer) => {
+          window.answer = answer;
+          playing("Maya");
+          window.show = (config = {}) => {
+            document.body.replaceChildren();
+            window.card = addCard("gaming-status-recent-activity-card", config);
+          };
+          show();
+        }""",
+        DETAILS,
+    )
+    return page
+
+
+def test_a_game_opens_its_details(pop_up):
+    page = pop_up
+    page.get_by_role("button", name="Hades").click()
+    dialog = page.get_by_role("dialog", name="Hades")
+    dialog.get_by_text("Longest session").wait_for()
+    text = " ".join(dialog.inner_text().split())
+    assert "Playing now" not in text
+    assert page.evaluate("calls") == [
+        [
+            "gaming_status/game_details",
+            {
+                "type": "gaming_status/game_details",
+                "entity_id": "sensor.gaming_status_maya_master",
+                "game": "Hades",
+            },
+        ]
+    ]
+    for part in (
+        "Maya",
+        "Time played 30h",
+        "Sessions 12",
+        "Longest session 5h Dec 5, 2025",
+        "Steam 20h",
+        "Xbox 10h",
+        "12 of 49 (24.5%)",
+        "Steam lifetime playtime 61.2h",
+        "Playtime by Month",
+        "<b>Escape</b>",
+        "starts on Nov 2, 2025",
+    ):
+        assert part in text
+    assert dialog.get_by_role("listitem", name="Dec 2025: 18h").count() == 1
+    assert page.evaluate("details(card).querySelectorAll('.unlocks li').length") == 10
+    # The label above the tallest bar mustn't make it any shorter.
+    heights = page.evaluate(
+        "[...details(card).querySelectorAll('.bar')].map((el) => el.offsetHeight)"
+    )
+    assert heights == pytest.approx([h * heights[1] / 18 for h in (10, 18, 2)], abs=1)
+    dialog.get_by_role("button", name="Show All").click()
+    assert page.evaluate("details(card).querySelectorAll('.unlocks li').length") == 12
+
+    page.keyboard.press("Escape")
+    page.wait_for_function("!details(card)")
+
+
+def test_details_work_from_the_keyboard(pop_up):
+    page = pop_up
+    page.get_by_role("button", name="Hades").press("Enter")
+    page.get_by_role("dialog").get_by_role("button", name="Close").press("Enter")
+    page.wait_for_function("!details(card)")
+    assert page.evaluate("card.shadowRoot.activeElement?.dataset.details") == "Hades"
+
+
+@pytest.mark.parametrize(
+    ("setting", "logo_loads", "shown"),
+    [
+        # The cover doesn't load, so the logo takes its place.
+        ({}, True, "logo"),
+        ({"details_artwork": "logo"}, True, "logo"),
+        ({"details_artwork": "none"}, True, None),
+        ({"details_artwork": "logo"}, False, None),
+    ],
+)
+def test_details_artwork(pop_up, setting, logo_loads, shown):
+    page = pop_up
+    page.evaluate("(config) => show(config)", setting)
+    if not logo_loads:
+        page.evaluate("answer.logo_art = null")
+    page.get_by_role("button", name="Hades").click()
+    page.get_by_text("Longest session").wait_for()
+    page.evaluate("settle(150)")
+    kinds = page.evaluate(
+        """[...details(card).querySelectorAll('.cover, .logo')]
+          .filter((el) => !el.hidden).map((el) => el.className)"""
+    )
+    assert kinds == ([shown] if shown else [])
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        ("unknown_command", "Update Gaming Status"),
+        ("not_found", "isn't saved in this Home Assistant"),
+        ("", "Couldn't load"),
+    ],
+)
+def test_details_say_what_went_wrong(pop_up, code, message):
+    page = pop_up
+    page.evaluate("(code) => { hass.callWS = async () => { throw { code }; }; }", code)
+    page.get_by_role("button", name="Hades").click()
+    page.get_by_text(message).wait_for()
+
+
+def test_no_details_for_friends_or_the_public_page(page):
+    page.evaluate(SESSIONS)
+    counts = page.evaluate(
+        """() => {
+          const count = () => addCard("gaming-status-recent-activity-card", {})
+            .shadowRoot.querySelectorAll("[data-details]").length;
+          playing("Sam", { shared_from: "Alex" });
+          const friends = count();
+          playing("Maya");
+          const both = count();
+          window.hass = { ...hass, readOnly: true };
+          return [friends, both, count()];
+        }"""
+    )
+    assert counts == [0, 1, 0]
+
+
+def test_a_leaderboard_game_lets_you_pick_the_player(page):
+    page.evaluate(SESSIONS)
+    page.evaluate(
+        """(answer) => {
+          window.answer = answer;
+          const day = gamingStatusTodayKey(hass);
+          player("Maya", { play_history: { [day]: { Hades: 3600 } } });
+          player("Theo", { play_history: { [day]: { Hades: 7200 } } });
+          player("Sam", { play_history: { [day]: { Hades: 9000 } }, shared_from: "Alex" });
+          window.card = addCard("gaming-status-leaderboard-card", { metric: "game_hours" });
+        }""",
+        DETAILS,
+    )
+    page.get_by_role("button", name="Hades").click()
+    page.get_by_label("Player").select_option("Maya")
+    page.evaluate("settle()")
+    # Theo played it most. Sam's history is in Alex's Home Assistant.
+    assert page.get_by_label("Player").inner_text().split() == ["Theo", "Maya"]
+    assert page.evaluate("calls.map(([, msg]) => msg.entity_id)") == [
+        "sensor.gaming_status_theo_master",
+        "sensor.gaming_status_maya_master",
+    ]
+
+
+STORE_SESSIONS = """() => {
+  const start_time = new Date().toISOString(), date = gamingStatusTodayKey(hass);
+  const session = (game, platform, platform_key) =>
+    ({ game, platform, platform_key, start_time, date, duration_seconds: 600 });
+  player("Maya", {
+    recent_sessions: [session("Alan Wake 2", "Epic", "gsa"), session("Roblox", "Roblox", "gsa"),
+      session("Celeste", "Steam", "steam")],
+    recent_achievements: [{ game: "Alan Wake 2", name: "Win", platform: "Epic" },
+      { game: "Celeste", name: "Win", platform: "Steam" }],
+  });
+  window.games = (config) => {
+    const card = addCard("gaming-status-recent-activity-card", config);
+    return [...card.shadowRoot.querySelectorAll("[data-details]")]
+      .map((el) => el.dataset.details).sort();
+  };
+}"""
+
+
+@pytest.mark.parametrize(
+    ("config", "games"),
+    [
+        ({}, ["Alan Wake 2", "Celeste", "Roblox"]),
+        ({"show_platform_epic": False}, ["Celeste", "Roblox"]),
+        # Saved before Epic had a checkbox.
+        ({"show_platform_gsa": False}, ["Celeste"]),
+        (
+            {"show_platform_gsa": False, "show_platform_epic": True},
+            ["Alan Wake 2", "Celeste"],
+        ),
+        (
+            {"event_type": "achievements", "show_platform_gsa": False},
+            ["Alan Wake 2", "Celeste"],
+        ),
+        ({"event_type": "achievements", "show_platform_epic": False}, ["Celeste"]),
+    ],
+)
+def test_store_filters_on_recent_activity(page, config, games):
+    page.evaluate(STORE_SESSIONS)
+    assert page.evaluate("(config) => games(config)", config) == games
+
+
+def test_the_editor_shows_only_stores_a_player_has(page):
+    page.evaluate(STORE_SESSIONS)
+    page.evaluate(
+        """() => {
+          setState("sensor.gaming_status_maya_gsa", { secondary: "" });
+          window.editor = document.createElement("gaming-status-recent-activity-editor");
+          editor.addEventListener("config-changed", (ev) => { window.saved = ev.detail.config; });
+          editor.setConfig({ show_platform_gsa: false });
+          editor.hass = hass;
+          document.body.append(editor);
+        }"""
+    )
+    epic = page.get_by_label("Epic Games")
+    assert not epic.is_checked()
+    assert page.get_by_label("Ubisoft").count() == 0
+    # Selecting GSA doesn't quietly change what Epic's own checkbox says.
+    page.get_by_label("GSA (Gaming Status Agent)").check()
+    assert page.evaluate("saved.show_platform_epic") is False
+    epic.check()
+    assert page.evaluate("[saved.show_platform_epic, saved.show_platform_gsa]") == [
+        True,
+        True,
+    ]
+
+
+def test_store_filters_on_the_completion_tracker(page):
+    shown = page.evaluate(
+        """() => {
+          player("Maya");
+          const game = (title, platform) =>
+            ({ title, platform, percent: 100, game_cover_art: "/local/a.png" });
+          setState("sensor.gaming_status_maya_library_summary",
+            { games: [game("Alan Wake 2", "epic"), game("Celeste", "steam")] });
+          return [{}, { show_platform_epic: false }].map((config) =>
+            [...addCard("gaming-status-completion-tracker-card", config)
+              .shadowRoot.querySelectorAll(".ct-cell")].map((el) => el.ariaLabel));
+        }"""
+    )
+    assert shown == [["Alan Wake 2", "Celeste"], ["Celeste"]]
+
+
+@pytest.mark.parametrize(
+    ("config", "rows"),
+    [
+        ({}, ["Theo 1,204", "Maya 3"]),
+        ({"trophy_tier": "platinum"}, ["Maya 1", "Theo 0"]),
+    ],
+)
+def test_the_achievement_leaderboard(page, config, rows):
+    text = page.evaluate(
+        """async (config) => {
+          player("Maya");
+          player("Theo");
+          answer = { unit: "day", bars: [], players: {
+            "sensor.gaming_status_maya_master":
+              { bars: [{ Hades: 1 }, { Celeste: 2 }], tier_bars: [{}, { platinum: 1, gold: 1 }] },
+            "sensor.gaming_status_theo_master":
+              { bars: [{ Hades: 1204 }, {}], tier_bars: [{}, {}] },
+          } };
+          const card = addCard("gaming-status-leaderboard-card",
+            { metric: "achievements", ...config });
+          await settle();
+          return card.shadowRoot.getElementById("chart-container")
+            .textContent.replace(/\\s+/g, " ").trim();
+        }""",
+        config,
+    )
+    assert text == " ".join(rows)
+    [[_type, message]] = page.evaluate("calls")
+    assert message["achievements"] is True
+    assert message["range"] == "week"
+
+
+def test_every_card_has_a_size_for_sections_dashboards(page):
+    sizes = page.evaluate(
+        """() => customCards.map(({ type }) =>
+          [type, document.createElement(type).getGridOptions()])"""
+    )
+    assert len(sizes) == 13
+    for _type, size in sizes:
+        assert size["rows"] == "auto"
+        assert size["min_columns"] <= size["columns"] == 12
+
+
+def test_a_card_with_a_fixed_height_stays_inside_it(page):
+    heights = page.evaluate(
+        """() => {
+          const day = gamingStatusTodayKey(hass);
+          player("Maya", { play_history: { [day]: { Hades: 3600, Celeste: 7200, Tunic: 60 } } });
+          return ["auto", 2].map((rows) => {
+            const cell = document.createElement("div");
+            if (rows !== "auto") cell.style.height = "120px";
+            document.body.append(cell);
+            cell.append(addCard("gaming-status-leaderboard-card",
+              { metric: "game_hours", grid_options: { rows } }));
+            const card = cell.firstChild;
+            return [cell.offsetHeight >= card.shadowRoot.querySelector("ha-card").offsetHeight,
+              card.offsetHeight === cell.offsetHeight, card.scrollHeight > 120];
+          });
+        }"""
+    )
+    # Only the second is shorter than what's in it, so it scrolls.
+    assert heights[1] == [False, True, True]
+
+
+def test_an_emulator_has_its_own_badge(page):
+    icons = page.evaluate(
+        """() => ["Dolphin", "PCSX2", "RetroArch", "HoYoverse"].map((active_platform) => {
+          player("Maya", { active_platform, active_platform_key: "gsa", secondary: "Hades" });
+          const card = addCard("gaming-status-card", {});
+          const icons = [...card.shadowRoot.querySelectorAll("ha-icon")]
+            .map((el) => el.getAttribute("icon"));
+          card.remove();
+          // Without an avatar, there's a controller in its place.
+          return icons.find((icon) => icon !== "mdi:controller");
+        })"""
+    )
+    assert icons == [
+        "gaming-status:dolphin",
+        "mdi:gamepad-classic",
+        "gaming-status:retroarch",
+        "mdi:gamepad-square",
+    ]
