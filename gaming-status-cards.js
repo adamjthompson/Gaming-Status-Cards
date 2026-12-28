@@ -10403,7 +10403,7 @@ function gamingStatusDetailsBodyHTML(data) {
 
 const GAMING_STATUS_DETAILS_CSS = `
   dialog { box-sizing: border-box; width: min(480px, calc(100vw - 24px)); max-height: min(720px, calc(100dvh - 24px)); padding: 0; border: 0; overflow: hidden;
-    border-radius: var(--ha-dialog-border-radius, 16px); color: var(--primary-text-color, #212121); font-family: var(--ha-font-family-body, Roboto, sans-serif); font-size: 14px; line-height: 1.4; text-align: start;
+    border-radius: var(--ha-card-border-radius, 12px); color: var(--primary-text-color, #212121); font-family: var(--ha-font-family-body, Roboto, sans-serif); font-size: 14px; line-height: 1.4; text-align: start;
     background: var(--ha-dialog-surface-background, var(--mdc-theme-surface, var(--card-background-color, #fff))); box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4); }
   dialog[open] { display: flex; flex-direction: column; }
   dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
@@ -10413,7 +10413,7 @@ const GAMING_STATUS_DETAILS_CSS = `
   .head { display: flex; gap: 16px; align-items: center; min-height: 36px; padding-right: 36px; }
   .head img { display: block; }
   .cover { flex: 0 0 auto; }
-  .cover img { width: 96px; max-height: 144px; object-fit: contain; border-radius: 6px; }
+  .cover img { width: 96px; max-height: 144px; object-fit: contain; border-radius: 4px; }
   /* Logos are often white with nothing behind them. */
   .logo { background: #1c1c1e; margin: -20px -20px 16px; padding: 24px 56px; }
   .logo img { display: block; margin: auto; max-width: 100%; height: 96px; object-fit: contain; }
@@ -10426,7 +10426,7 @@ const GAMING_STATUS_DETAILS_CSS = `
   .now { color: var(--primary-text-color); font-size: 12px; margin-top: 4px; }
   .now::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--success-color, #43a047); }
   .tiles { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-  .tile { flex: 1 1 110px; padding: 10px 12px; border-radius: 8px; background: var(--secondary-background-color, #eee); }
+  .tile { flex: 1 1 110px; padding: 10px 12px; border-radius: 4px; background: var(--secondary-background-color, #eee); }
   .value { font-size: 20px; font-weight: 600; }
   dl { margin: 12px 0 0; }
   dl div { display: flex; justify-content: space-between; gap: 16px; padding: 7px 0; border-bottom: 1px solid var(--divider-color, #ddd); }

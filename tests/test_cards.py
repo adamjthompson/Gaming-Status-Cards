@@ -327,6 +327,18 @@ def pop_up(page):
     return page
 
 
+def test_details_have_the_corners_of_a_card(pop_up):
+    page = pop_up
+    page.get_by_role("button", name="Hades").click()
+    dialog = page.get_by_role("dialog", name="Hades")
+    dialog.get_by_text("Longest session").wait_for()
+    corner = "e => getComputedStyle(e).borderRadius"
+    assert dialog.evaluate(corner) == "12px"
+    # A theme changes both.
+    page.evaluate("document.documentElement.style.setProperty('--ha-card-border-radius', '3px')")
+    assert dialog.evaluate(corner) == "3px"
+
+
 def test_a_game_opens_its_details(pop_up):
     page = pop_up
     page.get_by_role("button", name="Hades").click()
