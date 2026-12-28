@@ -400,6 +400,8 @@ function gamingStatusCardHistory(card, range, entityIds) {
     store.timer = setTimeout(() => {
       store.timer = null;
       if (card.isConnected) refresh();
+      // Its view is closed, so it asks again when that's next opened.
+      else card._lastHash = null;
     }, ttl - age);
   }
   return store;
@@ -641,7 +643,8 @@ function gamingStatusArtUrl(url) {
 // other devices.
 const GAMING_STATUS_LAN_SUFFIXES = [".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa"];
 function gamingStatusIsLanHost(host) {
-  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  // "router.local." is the same name as "router.local".
+  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (!h) return true;
   if (h === "localhost" || h.endsWith(".localhost")) return true;
   if (GAMING_STATUS_LAN_SUFFIXES.some(sfx => h.endsWith(sfx))) return true;
@@ -659,7 +662,8 @@ function gamingStatusIsLanHost(host) {
 function gamingStatusIsSafeArtUrl(url) {
   const trimmed = url.trim();
   if (/^data:image\//i.test(trimmed)) return true;
-  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true;
+  // Always parsed the way the browser will: it reads "/\host" and a "/" and
+  // "/host" with a tab between them as another computer's address, not a path.
   let parsed;
   try {
     parsed = new URL(trimmed, location.href);
@@ -865,6 +869,13 @@ function gamingStatusGetPlayerEntities(hass, targetSuffix) {
         gamingStatusSharedFrom(hass.states[k]), true),
     }))
     .sort((a, b) => a.name.localeCompare(b.name))).slice();
+}
+
+// Without the players a friend shares, whose history this Home Assistant
+// doesn't keep and can't change.
+function gamingStatusGetOwnPlayerEntities(hass) {
+  return gamingStatusGetPlayerEntities(hass, GAMING_STATUS_DEFAULT_ENTITIES_PATTERN)
+    .filter(p => !gamingStatusSharedFrom(hass.states[p.id]));
 }
 
 // Resolves a "Selected Entities" config string into real entity IDs. Each
@@ -2772,14 +2783,14 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
 
     if (this.config.stack_by !== "player") {
       // Aggregate play_history (seconds -> hours) across all entities, keyed by game.
-      const aggregated = {};
+      const aggregated = Object.create(null);
       for (const entityId of entityIds) {
         const playHistory = playHistoryOf(entityId);
         for (const day of days) {
           for (const [game, seconds] of Object.entries(playHistory[day] || {})) {
             const hours = (parseFloat(seconds) || 0) / unit;
             if (hours > 0) {
-              if (!aggregated[day]) aggregated[day] = {};
+              if (!aggregated[day]) aggregated[day] = Object.create(null);
               aggregated[day][game] = (aggregated[day][game] || 0) + hours;
             }
           }
@@ -2787,7 +2798,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
       }
 
       const dailyData = days.map((day, i) => withLabels({ day, groups: aggregated[day] || {} }, i));
-      const totals = {};
+      const totals = Object.create(null);
       for (const d of dailyData) {
         for (const [g, h] of Object.entries(d.groups)) {
           totals[g] = (totals[g] || 0) + h;
@@ -2820,7 +2831,7 @@ class GamingStatusWeeklyActivityCard extends HTMLElement {
       this._renderIfChanged(dailyData, groups);
     } else {
       const weeklyAttr = isCal ? "total_weekly_hours" : "rolling_weekly_hours";
-      const playerMap = {};
+      const playerMap = Object.create(null);
 
       for (const entityId of entityIds) {
         const stateObj = this._hass.states[entityId];
@@ -3742,7 +3753,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
 
   _getPlayHistoryBreakdown(attrs, isCalendar) {
     const playHistory = attrs.play_history || {};
-    const result = {};
+    const result = Object.create(null);
     for (const key of gamingStatusWindowDays(this._hass, isCalendar)) {
       for (const [game, seconds] of Object.entries(playHistory[key] || {})) {
         result[game] = (result[game] || 0) + (parseFloat(seconds) || 0);
@@ -3807,6 +3818,14 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       .filter(id => this._hass.states[id]);
   }
 
+  // During a session the sensors change every 30 seconds, usually without
+  // changing what's shown. gamingStatusShowMessage clears _lastDataHash.
+  _show(html) {
+    if (this._lastDataHash === html && this.content.hasChildNodes()) return;
+    this._lastDataHash = html;
+    this.content.innerHTML = html;
+  }
+
   // "Steam Games: Total Playtime" -- a per-game breakdown of lifetime
   // Steam playtime (Steam's own playtime_forever, captured as
   // playtime_hours per game by the Full Game Library Scan), summed across
@@ -3820,7 +3839,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
     const escapeHTML = gamingStatusEscapeHTML;
     const libraryEntityIds = this._steamLibraryEntityIdsFor(masterEntityIds);
 
-    let gamesMap = {};
+    let gamesMap = Object.create(null);
     for (const libId of libraryEntityIds) {
       const games = this._hass.states[libId].attributes.games || [];
       for (const g of games) {
@@ -3838,7 +3857,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       .slice(0, limit);
 
     if (!finalData.length) {
-      this.content.innerHTML = `<div style="padding: 10px; color: var(--secondary-text-color); font-style: italic;">No playtime totals available.</div>`;
+      this._show(`<div style="padding: 10px; color: var(--secondary-text-color); font-style: italic;">No playtime totals available.</div>`);
       return;
     }
 
@@ -3866,7 +3885,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       `;
     });
     html += `</div>`;
-    this.content.innerHTML = html;
+    this._show(html);
   }
 
   updateLeaderboard() {
@@ -3905,7 +3924,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
     // {game: seconds} over the window.
     const breakdownOf = (entityId) => {
       if (!history) return this._getPlayHistoryBreakdown(this._hass.states[entityId].attributes, isCal);
-      const total = {};
+      const total = Object.create(null);
       for (const bar of history.players[entityId].bars) {
         for (const [game, seconds] of Object.entries(bar)) total[game] = (total[game] || 0) + seconds;
       }
@@ -3927,7 +3946,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       // "Top Games" style metrics: aggregate across whatever entities the
       // player filter (single/all/selected) resolved to, keyed by game name.
       const isAllTime = metric === "all_time_top_games";
-      let gamesMap = {};
+      let gamesMap = Object.create(null);
       for (const entityId of entityIdsToProcess) {
         const stateObj = this._hass.states[entityId];
         if (isAllTime) {
@@ -4013,7 +4032,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
     finalData = finalData.slice(0, limit);
 
     if (finalData.length === 0 || finalData.every(d => d.value === 0)) {
-      this.content.innerHTML = `<div style="padding: 10px; color: var(--secondary-text-color); font-style: italic;">No activity to display.</div>`;
+      this._show(`<div style="padding: 10px; color: var(--secondary-text-color); font-style: italic;">No activity to display.</div>`);
       return;
     }
 
@@ -4060,7 +4079,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
     });
     
     html += `</div>`;
-    this.content.innerHTML = html;
+    this._show(html);
   }
 
   getCardSize() { return 4; }
@@ -4574,7 +4593,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
     // past the cap naturally keeps each game's most recent entries.
     if (this.config.achievements_per_game !== "all") {
       const perGameCap = this.config.achievements_per_game;
-      const seenPerGame = {};
+      const seenPerGame = Object.create(null);
       rows = rows.filter((r) => {
         const key = (r.game || "").trim().toLowerCase();
         seenPerGame[key] = (seenPerGame[key] || 0) + 1;
@@ -5536,7 +5555,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
       this._targetEntityId,
       stateObj ? stateObj.last_updated : "none",
     ].join("|");
-    if (this._lastCheapFingerprint === cheapFingerprint && this.content) return;
+    if (this._lastCheapFingerprint === cheapFingerprint && this.content && !this._renderDue) return;
     this._lastCheapFingerprint = cheapFingerprint;
 
     // Hash on the actual game list/totals (what _getGameOptions derives and
@@ -5558,10 +5577,27 @@ class GamingStatusGameManagementCard extends HTMLElement {
       sessionIds,
     ].join("|");
 
-    if (this._lastHash === hash && this.content) return;
+    if (this._lastHash === hash && this.content && !this._renderDue) return;
     this._lastHash = hash;
 
-    this.render();
+    this._renderUnlessInUse();
+  }
+
+  // Drawing replaces every field, which would take the cursor out of the one
+  // being typed in, or close an open list. While a player is in a game that
+  // could happen every 30 seconds, so it waits until the field is left.
+  _renderUnlessInUse() {
+    if (this.shadowRoot.activeElement) this._renderDue = true;
+    else this.render();
+  }
+
+  // Leaving a field is often the start of selecting a button, which mustn't
+  // be replaced before the selection reaches it.
+  _handleFocusOut() {
+    clearTimeout(this._focusTimer);
+    this._focusTimer = setTimeout(() => {
+      if (this._renderDue) this._renderUnlessInUse();
+    }, 500);
   }
 
   // Resolves which player + which of their entities (master, or one specific
@@ -5574,9 +5610,10 @@ class GamingStatusGameManagementCard extends HTMLElement {
       // Only scan/sort every player entity in Home Assistant when there's
       // no already-valid selection to fall back on -- the common case
       // (a configured, still-existing player) never needs this list.
-      const players = gamingStatusGetPlayerEntities(this._hass, GAMING_STATUS_DEFAULT_ENTITIES_PATTERN);
+      const players = gamingStatusGetOwnPlayerEntities(this._hass);
       playerId = players.length ? players[0].id : "";
     }
+    if (gamingStatusSharedFrom(this._hass.states[playerId])) playerId = "";
     this._selectedPlayerId = playerId;
 
     // A specific platform with no sensor for this player (e.g. globally
@@ -5602,7 +5639,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
     const history = stateObj.attributes.play_history || {};
     const achievements = stateObj.attributes.recent_achievements || [];
 
-    const totals = {};
+    const totals = Object.create(null);
     for (const dayData of Object.values(history)) {
       if (!dayData || typeof dayData !== "object") continue;
       for (const [game, seconds] of Object.entries(dayData)) {
@@ -5627,7 +5664,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
     // entry in play_history/recent_sessions at all, so without this they'd
     // have no way to ever appear in this picker. Union them in too, counted
     // by unlock count instead of playtime.
-    const achievementCounts = {};
+    const achievementCounts = Object.create(null);
     for (const a of achievements) {
       if (!a.game) continue;
       achievementCounts[a.game] = (achievementCounts[a.game] || 0) + 1;
@@ -5704,7 +5741,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
   // themselves to find the matching entities), not an entity id, so resolve
   // the already-cleaned name gamingStatusGetPlayerEntities computed for us.
   _resolvePlayerName(playerId) {
-    const players = gamingStatusGetPlayerEntities(this._hass, GAMING_STATUS_DEFAULT_ENTITIES_PATTERN);
+    const players = gamingStatusGetOwnPlayerEntities(this._hass);
     const match = players.find(p => p.id === playerId);
     return match ? match.name : "";
   }
@@ -5894,7 +5931,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
   // while a cycle was still running.
   _refreshAfterAction() {
     this.render();
-    this._refetchStates().then(() => this.render());
+    this._refetchStates().then(() => this._renderUnlessInUse());
   }
 
   async _refetchStates() {
@@ -5973,12 +6010,18 @@ class GamingStatusGameManagementCard extends HTMLElement {
       this._titleEl = this.shadowRoot.getElementById("gm-title");
       this._bodyEl = this.shadowRoot.getElementById("gm-body");
       this.content = this._bodyEl;
+      this._bodyEl.addEventListener("focusout", () => this._handleFocusOut());
     }
+    this._renderDue = false;
 
     this._titleEl.textContent = this.config.title || "";
     this._titleEl.style.display = this.config.title ? "block" : "none";
 
-    const players = gamingStatusGetPlayerEntities(this._hass, GAMING_STATUS_DEFAULT_ENTITIES_PATTERN);
+    if (this.config.mode === "single" && gamingStatusSharedFrom(this._hass.states[this.config.single_entity])) {
+      this._bodyEl.innerHTML = `<div style="color: var(--secondary-text-color); font-style: italic;">A friend shares this player with you, so their play history can only be changed in the friend's Home Assistant.</div>`;
+      return;
+    }
+    const players = gamingStatusGetOwnPlayerEntities(this._hass);
     const availablePlatforms = gamingStatusGetAvailablePlatforms(this._hass);
     const gameOptions = this._getGameOptionsForAction(this._targetEntityId, this._selectedAction);
     // A game picked under Rename can still be selected internally after
@@ -6360,7 +6403,7 @@ class GamingStatusGameManagementEditor extends HTMLElement {
   render() {
     if (!this._config) return;
     const mode = this._config.mode || "all";
-    const playerEntities = gamingStatusGetPlayerEntities(this._hass, GAMING_STATUS_DEFAULT_ENTITIES_PATTERN);
+    const playerEntities = gamingStatusGetOwnPlayerEntities(this._hass);
     const defaulted = gamingStatusDefaultSingleEntity(this._config, playerEntities);
     if (defaulted) {
       this._config = defaulted;
@@ -7818,8 +7861,6 @@ class GamingStatusStatsCard extends HTMLElement {
     if (!this.config) return;
 
     const targetEntityId = this._resolveTargetEntityId(hass);
-    const games = gamingStatusLibraryGames(hass, targetEntityId);
-
     const hash = [
       gamingStatusLibraryFingerprint(hass, targetEntityId),
       GAMING_STATUS_STAT_KEYS.map(key => this.config[`show_stat_${key}`]).join(","),
@@ -7830,6 +7871,7 @@ class GamingStatusStatsCard extends HTMLElement {
     if (this._lastHash === hash) return;
     this._lastHash = hash;
 
+    const games = gamingStatusLibraryGames(hass, targetEntityId);
     this.render(games === null ? null : this.computeStats(games));
   }
 
@@ -8903,6 +8945,12 @@ class GamingStatusGamercardCard extends HTMLElement {
     const realtimeEntityId = this._resolveRealtimeEntityId(hass, playerId);
     const realtimeState = realtimeEntityId ? hass.states[realtimeEntityId] : null;
 
+    // Home Assistant makes a new object for a state only when it changes, and
+    // most updates are about something else entirely.
+    const read = [masterState, libraryState, realtimeState];
+    if (this._lastHash && this._lastRead && read.every((state, i) => state === this._lastRead[i])) return;
+    this._lastRead = read;
+
     const games = libraryState ? (libraryState.attributes.games || []) : null;
 
     const hash = [
@@ -9643,9 +9691,9 @@ class GamingStatusCalendarCard extends HTMLElement {
     const colorBy = gamingStatusCalendarColorBy(this.config);
     const most = (totals) => (Object.entries(totals).sort((a, b) => b[1] - a[1])[0] || [""])[0];
     const days = new Map();
-    const groupTotals = {};
+    const groupTotals = Object.create(null);
     data.bars.forEach((bar, i) => {
-      const games = {}, platforms = {}, players = {}, list = [];
+      const games = Object.create(null), platforms = Object.create(null), players = Object.create(null), list = [];
       let seconds = 0;
       for (const [id, player] of shown) {
         for (const [name, s] of Object.entries(player.bars[i] || {})) {
