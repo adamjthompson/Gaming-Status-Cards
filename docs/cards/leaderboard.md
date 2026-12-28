@@ -30,7 +30,7 @@ All of these are in the card's visual editor.
     * **Most Played Hours (Weekly)** - who logged the most time this week.
     * **Longest Gaming Session** - who had the single longest unbroken session.
     * **Most Different Games Played** - who has the broadest taste.
-    * **Top Players: Achievements** - who unlocked the most achievements and trophies. It counts dated unlocks in the [play history](https://adamjthompson.github.io/Gaming-Status/reference/play-history/), so it needs **Enable Achievement/Trophy Tracking** and Gaming Status 2026.12.14 or later. On the public page, it needs a Gaming Status release newer than 2026.12.14. Friends' players aren't included. See [Showing Achievements](../features/showing-achievements.md).
+    * **Top Players: Achievements** - who unlocked the most achievements and trophies. It counts dated unlocks in the [play history](https://adamjthompson.github.io/Gaming-Status/reference/play-history/), so it needs **Enable Achievement/Trophy Tracking** and Gaming Status 2026.12.14 or later. On the public page, it needs Gaming Status 2026.12.15 or later. Friends' players aren't included. See [Showing Achievements](../features/showing-achievements.md).
     * **Top Games: Hours Per Game (Aggregate)** - ranks games instead of players, showing which titles consumed the most time across your whole squad this week.
     * **All-Time Total Hours** — ranks players by their entire lifetime tracked playtime, not just the current window.
     * **All-Time Session Count** - ranks players by how many completed sessions they've logged, ever.

@@ -10313,7 +10313,7 @@ function gamingStatusDetailsDate(value) {
 }
 
 function gamingStatusDetailsError(error) {
-  if (error.code === "unknown_command") return "Update Gaming Status to the newest release to see game details.";
+  if (error.code === "unknown_command") return "Update Gaming Status to 2026.12.15 or later to see game details.";
   if (error.code === "not_found") return "This player's play history isn't saved in this Home Assistant.";
   if (error.code === "unauthorized") return "You don't have permission to see this player's play history.";
   return "Couldn't load this game's details.";

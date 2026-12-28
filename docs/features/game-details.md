@@ -1,6 +1,6 @@
 # Game Details
 
-Select a game on a card to see everything saved about it for that player. This needs a Gaming Status release newer than 2026.12.14.
+Select a game on a card to see everything saved about it for that player. This needs Gaming Status 2026.12.15 or later.
 
 ![Game details pop-up, with artwork, playtime by month, and achievements](../images/game-details.png)
 
