@@ -74,6 +74,8 @@ nav:
   - Shared Features:
       - Time Windows: features/time-windows.md
       - Showing Achievements: features/showing-achievements.md
+      - Game Details: features/game-details.md
+      - Card Sizes: features/card-sizes.md
       - Friends' Players: features/friends-players.md
       - Choosing Players: features/choosing-players.md
   - Reference:

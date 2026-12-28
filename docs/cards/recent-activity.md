@@ -21,9 +21,9 @@ All of these are in the card's visual editor.
 * **Card Title:** Optional title displayed above the card.
 * **Event Type:** **Sessions** (play sessions) or **Achievements/Trophies** (unlock history).
 * **Display Mode** *(Achievements only)*: **Table** (one row per unlock) or **Icon Grid** (a compact grid of icons with hover detail). Sessions is always a table.
-* **Platforms:** Sessions offers Steam, Xbox, PlayStation, Nintendo, Playnite, GSA (Gaming Status Agent), Custom, and Discord; Achievements offers only Steam, Xbox, and PlayStation. Unlocks from Epic, GOG, and Ubisoft have no checkbox, so they always show. Select only the platforms to include.
+* **Platforms:** Sessions offers Steam, Xbox, PlayStation, Nintendo, Playnite, GSA (Gaming Status Agent), Custom, and Discord; Achievements offers Steam, Xbox, and PlayStation. Both also offer **Epic Games**, **Ubisoft**, and **GOG** once a player has games from that store. Select only the platforms to include. For sessions, the three stores follow the **GSA** checkbox until you change them, so a card with GSA deselected keeps them hidden.
 * **Player Filter:** Show all tracked players, a single selected player, or a custom subset of players. In **Single Player** mode, the Player column/hover field is automatically hidden since it would be redundant. **Display Gamertags** and **Show Friends' Names** are hidden too.
-* **Display Gamertags:** Appends each row's own platform-specific real account name (gamertag) next to the player's name, in both table and icon-grid hover modes. Off by default; has no effect for a row from a platform with no gamertag concept (Playnite, Custom). Epic, GOG, and Ubisoft rows use the account name from that platform's library scan (Epic display name, GOG username, or the Ubisoft name set in Gaming Status Agent) when the row has none of its own. GSA sessions are shown under the launcher they came from (e.g. "Epic") and filtered by the GSA checkbox, except Steam and Xbox games from GSA's optional Steam/Xbox detection, which show and filter as Steam and Xbox. Custom sensor sessions show and filter as Custom.
+* **Display Gamertags:** Appends each row's own platform-specific real account name (gamertag) next to the player's name, in both table and icon-grid hover modes. Off by default; has no effect for a row from a platform with no gamertag concept (Playnite, Custom). Epic, GOG, and Ubisoft rows use the account name from that platform's library scan (Epic display name, GOG username, or the Ubisoft name set in Gaming Status Agent) when the row has none of its own. GSA sessions are shown under the launcher they came from (e.g. "Epic"). Epic, GOG, and Ubisoft have their own checkboxes, and other launchers are filtered by the GSA checkbox, except Steam and Xbox games from GSA's optional Steam/Xbox detection, which show and filter as Steam and Xbox. Custom sensor sessions show and filter as Custom.
 * **Show Friends' Names:** In Table mode, shows the friend's name after the friends icon on a friend's player. Off by default. The Icon Grid hover always shows a friend's player as "Sam (Alex)", with or without this option, so two players with the same name can be told apart. See [Friends' Players](../features/friends-players.md).
 * **Number of Sessions/Achievements to Display** *(Table modes only)*: How many recent rows to show (default: 10, max: 20). If more than 10 would be shown, the list scrolls instead of growing taller. Type a value and select **Apply** to confirm it.
 * **Sort By** *(Sessions, All Tracked Players / Selected Players only)*: **Start Time** (default), **End Time**, or **Player Name**. Only reorders the sessions being shown -- the most recent sessions are always the ones selected.
@@ -36,6 +36,7 @@ All of these are in the card's visual editor.
 * **Show Header Row** *(Table modes only)*: Toggle the column header row on or off.
 * **Visible Columns** *(Table modes only)*: Sessions offers Avatar, Player, Game, Platform, Duration, Date, Start, and End; Achievements offers Avatar, Player, Game, Platform, Achievement, Date, and Time. Avatar adds a small profile picture inside the Player cell (not its own column) and, like Player, is hidden automatically in Single Player mode.
 * **Show Achievement Description on Hover** *(Achievements Table mode only)*: Hovering the Achievement column shows its description text as a tooltip, when the platform provided one. Uses the same `show_hover_description` setting as Icon Grid's Hover Info, so it stays in sync if you switch Display Mode.
+* **Game Details Artwork:** The artwork in the pop-up that opens when you select a game: **Cover Art** (default), **Logo Art**, or **None**. See [Game Details](../features/game-details.md).
 
 An icon without its own captured artwork (Icon Grid mode) falls back to that unlock's game artwork, then a generic trophy glyph — recency order is always preserved regardless of which unlocks have art.
 
@@ -50,7 +51,7 @@ type: custom:gaming-status-recent-activity-card
 title: Recent Activity
 event_type: sessions # Options: sessions, achievements
 display_mode: table # Options: table, icons (achievements only -- sessions is always a table)
-show_platform_steam: true # Sessions: steam/xbox/playstation/nintendo/playnite/gsa/custom/discord; Achievements: steam/xbox/playstation only
+show_platform_steam: true # Sessions: steam/xbox/playstation/nintendo/playnite/gsa/custom/discord; Achievements: steam/xbox/playstation; both: epic/ubisoft/gog
 show_platform_xbox: true
 show_platform_playstation: true
 show_platform_nintendo: true # Sessions only
@@ -58,6 +59,9 @@ show_platform_playnite: true # Sessions only
 show_platform_gsa: true # Sessions only
 show_platform_custom: true # Sessions only
 show_platform_discord: true # Sessions only
+show_platform_epic: true # These three follow show_platform_gsa for sessions when they aren't set
+show_platform_ubisoft: true
+show_platform_gog: true
 mode: all # Options: all, single, selected
 single_entity: " " # A single sensor ID (used when mode is 'single')
 selected_entities: " " # Comma-separated player names or entity IDs (used when mode is 'selected')
@@ -90,4 +94,5 @@ show_column_achievement: true # Achievements/table only
 show_column_time: true # Achievements/table only
 show_gamertags: false # Append each row's own platform-specific real account name (gamertag) next to the player's name, in both table and icon-grid modes
 show_friend_names: false # A friend's player (shared through Gaming Status Server) always has a small friends icon after their name; true also shows the friend's name
+details_artwork: cover # Artwork in the game details pop-up. Options: cover, logo, none
 ```

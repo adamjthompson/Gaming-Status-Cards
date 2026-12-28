@@ -216,9 +216,10 @@ function gamingStatusRollingOptionsHTML(config) {
   return `<option value="true" ${on ? "selected" : ""}>On</option><option value="false" ${on ? "" : "selected"}>Off</option>`;
 }
 
-// Whether a card shows achievements and trophies instead of playtime.
+// Whether a card shows achievements and trophies instead of playtime. On the
+// Leaderboard, that's one of its metrics.
 function gamingStatusShowsAchievements(config) {
-  return config.show === "achievements";
+  return config.show === "achievements" || config.metric === "achievements";
 }
 
 function gamingStatusShowOptionsHTML(config) {
@@ -1253,6 +1254,34 @@ const GAMING_STATUS_PLATFORM_LABELS = {
   discord: "Discord",
 };
 
+function gamingStatusHasLibrary(hass, key) {
+  return !hass || Object.keys(hass.states).some(k => k.startsWith("sensor.gaming_status_") && k.endsWith(`_library_${key}`));
+}
+
+// The library-only stores a player has: in a library scan, or in a session or
+// an unlock from the Gaming Status Agent.
+function gamingStatusGetStores(hass) {
+  const stores = Object.keys(GAMING_STATUS_LIBRARY_ONLY_LABELS);
+  if (!hass) return stores;
+  const seen = new Set();
+  for (const [id, state] of Object.entries(hass.states)) {
+    if (!id.startsWith("sensor.gaming_status_") || !id.endsWith("_master")) continue;
+    for (const entry of [...(state.attributes.recent_sessions || []), ...(state.attributes.recent_achievements || [])]) {
+      seen.add(gamingStatusLibraryLauncherKey(entry.platform));
+    }
+  }
+  return stores.filter(key => seen.has(key) || gamingStatusHasLibrary(hass, key));
+}
+
+// Whether Recent Activity shows a library-only store. Their sessions were
+// part of GSA before they had a checkbox, so until theirs is changed, a card
+// without GSA doesn't show them.
+function gamingStatusShowsStore(config, key) {
+  const on = config[`show_platform_${key}`];
+  if (on !== undefined) return on !== false;
+  return config.event_type === "achievements" || config.show_platform_gsa !== false;
+}
+
 // Longer names used only in card editors, where a bare acronym would be
 // unclear. Falls back to the short display label.
 const GAMING_STATUS_PLATFORM_EDITOR_LABELS = {
@@ -1619,6 +1648,21 @@ class GamingStatusCard extends HTMLElement {
         "rockstar": { icon: "gaming-status:rockstar", color: "252, 175, 23", fg: "black" },
         "lutris": { icon: "gaming-status:lutris", color: "255, 153, 0", fg: "black" },
         "retroarch": { icon: "gaming-status:retroarch", color: "45, 45, 45" },
+        "dolphin": { icon: "gaming-status:dolphin", color: "0, 130, 200" },
+        // Emulators with no logo that's free to use share a classic controller.
+        "pcsx2": { icon: "mdi:controller-classic", color: "40, 78, 161" },
+        "rpcs3": { icon: "mdi:controller-classic", color: "0, 104, 189" },
+        "duckstation": { icon: "mdi:controller-classic", color: "255, 200, 30", fg: "black" },
+        "ppsspp": { icon: "mdi:controller-classic", color: "22, 96, 165" },
+        "cemu": { icon: "mdi:controller-classic", color: "0, 150, 200" },
+        "xemu": { icon: "mdi:controller-classic", color: "60, 140, 50" },
+        "xenia": { icon: "mdi:controller-classic", color: "80, 130, 30" },
+        "melonds": { icon: "mdi:controller-classic", color: "190, 60, 60" },
+        "mgba": { icon: "mdi:controller-classic", color: "95, 70, 165" },
+        "azahar": { icon: "mdi:controller-classic", color: "200, 90, 30" },
+        "flycast": { icon: "mdi:controller-classic", color: "225, 105, 20" },
+        "vita3k": { icon: "mdi:controller-classic", color: "50, 90, 130" },
+        "shadps4": { icon: "mdi:controller-classic", color: "70, 70, 90" },
         "minecraft": { icon: "mdi:minecraft", color: "91, 135, 49" }
       };
       // An Agent session's active_platform is its launcher label (lowercased
@@ -1636,6 +1680,8 @@ class GamingStatusCard extends HTMLElement {
         "lutris": "lutris",
         "retroarch": "retroarch",
         "minecraft": "minecraft",
+        ...Object.fromEntries(["dolphin", "pcsx2", "rpcs3", "duckstation", "ppsspp", "cemu", "xemu", "xenia",
+          "melonds", "mgba", "azahar", "flycast", "vita3k", "shadps4"].map(name => [name, name])),
       };
       const GSA_LAUNCHER_KEYS = Object.values(GSA_LAUNCHER_BADGES);
 
@@ -2301,7 +2347,9 @@ class GamingSlideshowCard extends HTMLElement {
             "></ha-card>`;
           this.content = this.shadowRoot.getElementById("slideshow-container");
         }
-        this.content.style.aspectRatio = activeAspectRatio;
+        // A card with a height of its own fills it.
+        this.content.style.aspectRatio = gamingStatusHasFixedRows(this.config) ? "auto" : activeAspectRatio;
+        this.content.style.height = gamingStatusHasFixedRows(this.config) ? "100%" : "";
         // The multi-game slideshow paints the first slide on the container
         // itself; clear it so the last game's art doesn't show through.
         this.content.style.backgroundImage = "none";
@@ -2326,7 +2374,9 @@ class GamingSlideshowCard extends HTMLElement {
       this.content = this.shadowRoot.getElementById("slideshow-container");
     }
     
-    this.content.style.aspectRatio = activeAspectRatio;
+    // A card with a height of its own fills it.
+    this.content.style.aspectRatio = gamingStatusHasFixedRows(this.config) ? "auto" : activeAspectRatio;
+    this.content.style.height = gamingStatusHasFixedRows(this.config) ? "100%" : "";
 
     const bgSize = (this.config.artwork_type === "logo" || this.config.artwork_type === "icon") ? "contain" : "cover";
     const bgRepeat = "no-repeat";
@@ -3658,6 +3708,8 @@ class GamingStatusDonutEditor extends HTMLElement {
 // CARD 5: GAMING STATUS - LEADERBOARD
 // ====================================================================
 
+// The metrics whose rows name a game, which opens its details.
+const GAMING_STATUS_GAME_METRICS = ["game_hours", "all_time_top_games", "steam_total_playtime", "longest"];
 const GAMING_STATUS_ALL_TIME_METRICS = ["all_time_hours", "all_time_sessions", "all_time_top_games", "steam_total_playtime"];
 
 class GamingStatusLeaderboardCard extends HTMLElement {
@@ -3720,6 +3772,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       `;
       this.content = this.shadowRoot.getElementById("chart-container");
       this._titleEl = this.shadowRoot.getElementById("card-title");
+      gamingStatusWireDetails(this, this.content);
     }
     // Set as text (never parsed as HTML) on every update, so editing the
     // title shows straight away like the other cards' titles.
@@ -3818,6 +3871,16 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       .filter(id => this._hass.states[id]);
   }
 
+  // Who played each game, for the details its row opens. The pop-up starts
+  // with whoever played it most.
+  _playersByGame() {
+    const players = Object.create(null);
+    return {
+      add: (game, id, amount) => { (players[game] = players[game] || []).push([id, amount]); },
+      attrs: (game) => gamingStatusDetailsAttrs(this, game, players[game].sort((a, b) => b[1] - a[1]).map(([id]) => id)),
+    };
+  }
+
   // During a session the sensors change every 30 seconds, usually without
   // changing what's shown. gamingStatusShowMessage clears _lastDataHash.
   _show(html) {
@@ -3840,19 +3903,23 @@ class GamingStatusLeaderboardCard extends HTMLElement {
     const libraryEntityIds = this._steamLibraryEntityIdsFor(masterEntityIds);
 
     let gamesMap = Object.create(null);
+    const playersOf = this._playersByGame();
     for (const libId of libraryEntityIds) {
       const games = this._hass.states[libId].attributes.games || [];
       for (const g of games) {
         if ((g.platform || "").toLowerCase() !== "steam") continue;
         const hours = g.playtime_hours || 0;
         const title = g.title || "Unknown";
-        if (hours > 0) gamesMap[title] = (gamesMap[title] || 0) + hours;
+        if (hours > 0) {
+          gamesMap[title] = (gamesMap[title] || 0) + hours;
+          playersOf.add(title, libId.replace(/_library_steam$/, "_master"), hours);
+        }
       }
     }
 
     const limit = parseInt(this.config.max_players) || 3;
     const finalData = Object.entries(gamesMap)
-      .map(([name, value]) => ({ name, value, displayValue: `${Math.round(value * 10) / 10}h` }))
+      .map(([name, value]) => ({ name, value, displayValue: `${Math.round(value * 10) / 10}h`, details: playersOf.attrs(name) }))
       .sort((a, b) => b.value - a.value)
       .slice(0, limit);
 
@@ -3870,7 +3937,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       const safeDisplay = escapeHTML(item.displayValue);
       const pct = maxValue > 0 ? Math.max((item.value / maxValue) * 100, 2) : 0;
       html += `
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;"${item.details}>
           <div style="width: 140px; flex-shrink: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; font-weight: 500; color: var(--primary-text-color);">
             ${safeName}
           </div>
@@ -3947,6 +4014,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       // player filter (single/all/selected) resolved to, keyed by game name.
       const isAllTime = metric === "all_time_top_games";
       let gamesMap = Object.create(null);
+      const playersOf = this._playersByGame();
       for (const entityId of entityIdsToProcess) {
         const stateObj = this._hass.states[entityId];
         if (isAllTime) {
@@ -3960,14 +4028,18 @@ class GamingStatusLeaderboardCard extends HTMLElement {
             for (const entry of topGames) {
               const game = entry.game;
               const hours = parseFloat(entry.hours) || 0;
-              if (game && hours > 0) gamesMap[game] = (gamesMap[game] || 0) + hours;
+              if (!game || !(hours > 0)) continue;
+              gamesMap[game] = (gamesMap[game] || 0) + hours;
+              playersOf.add(game, entityId, hours);
             }
           }
         } else {
           const phBreakdown = breakdownOf(entityId);
           for (const [game, seconds] of Object.entries(phBreakdown)) {
             const mins = Math.floor((parseFloat(seconds) || 0) / 60);
-            if (mins > 0) gamesMap[game] = (gamesMap[game] || 0) + mins;
+            if (!(mins > 0)) continue;
+            gamesMap[game] = (gamesMap[game] || 0) + mins;
+            playersOf.add(game, entityId, mins);
           }
         }
       }
@@ -3975,7 +4047,8 @@ class GamingStatusLeaderboardCard extends HTMLElement {
         finalData.push({
           name: game,
           value: value,
-          displayValue: isAllTime ? `${Math.round(value * 10) / 10}h` : this.formatMinutes(value)
+          displayValue: isAllTime ? `${Math.round(value * 10) / 10}h` : this.formatMinutes(value),
+          details: playersOf.attrs(game)
         });
       }
     } else {
@@ -3996,6 +4069,13 @@ class GamingStatusLeaderboardCard extends HTMLElement {
           const count = Object.keys(phBreakdown).length;
           finalData.push({ name: friendlyName, gamertag, value: count, displayValue: `${count}` });
         }
+        else if (metric === "achievements") {
+          const { bars, tier_bars } = history.players[entityId];
+          const tier = GAMING_STATUS_TIERS[this.config.trophy_tier] ? this.config.trophy_tier : null;
+          const count = ((tier ? tier_bars : bars) || []).reduce(
+            (total, bar) => total + (tier ? bar[tier] || 0 : Object.values(bar).reduce((s, n) => s + n, 0)), 0);
+          finalData.push({ name: friendlyName, gamertag, value: count, displayValue: count.toLocaleString() });
+        }
         else if (metric === "longest") {
           const saved = history && history.players[entityId].longest;
           const longest = history
@@ -4007,7 +4087,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
             // stale all-time longest_session from the attribute fallback chain.
             // Append the game from that longest session, e.g. "Player1 - Marvel Rivals".
             const label = longest.game ? `${friendlyName} - ${longest.game}` : friendlyName;
-            finalData.push({ name: label, gamertag, value: longest.mins, displayValue: this.formatMinutes(longest.mins) });
+            finalData.push({ name: label, gamertag, value: longest.mins, displayValue: this.formatMinutes(longest.mins), details: gamingStatusDetailsAttrs(this, longest.game, [entityId]) });
           } else {
             const longestStr = getLongest(stateObj.attributes);
             const mins = this.extractMinutes(longestStr);
@@ -4050,7 +4130,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
 
       if (metric === "longest") {
         html += `
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; border-left: 4px solid ${gamingStatusEscapeHTML(color)}; padding-left: 8px; box-sizing: border-box;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; border-left: 4px solid ${gamingStatusEscapeHTML(color)}; padding-left: 8px; box-sizing: border-box;"${item.details || ""}>
             <div style="flex-grow: 1; font-size: 14px; font-weight: 500; color: var(--primary-text-color); word-break: break-word;">
               ${safeName}
             </div>
@@ -4062,7 +4142,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
       } else {
         const pct = maxValue > 0 ? Math.max((item.value / maxValue) * 100, 2) : 0;
         html += `
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;"${item.details || ""}>
             <div style="width: 140px; flex-shrink: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; font-weight: 500; color: var(--primary-text-color);">
               ${safeName}
             </div>
@@ -4136,6 +4216,7 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
             <option value="hours" ${this._config.metric === 'hours' ? 'selected' : ''}>Top Players: Most Played Hours</option>
             <option value="longest" ${this._config.metric === 'longest' ? 'selected' : ''}>Top Players: Longest Gaming Session</option>
             <option value="games" ${this._config.metric === 'games' ? 'selected' : ''}>Top Players: Most Different Games Played</option>
+            <option value="achievements" ${this._config.metric === 'achievements' ? 'selected' : ''}>Top Players: Achievements</option>
             <option value="game_hours" ${this._config.metric === 'game_hours' ? 'selected' : ''}>Top Games: Hours Per Game (Aggregate)</option>
             <option value="all_time_hours" ${this._config.metric === 'all_time_hours' ? 'selected' : ''}>Top Players: All-Time Total Hours</option>
             <option value="all_time_sessions" ${this._config.metric === 'all_time_sessions' ? 'selected' : ''}>Top Players: All-Time Session Count</option>
@@ -4143,6 +4224,16 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
             <option value="steam_total_playtime" ${this._config.metric === 'steam_total_playtime' ? 'selected' : ''}>Steam Games: Total Playtime</option>
           </select>
         </label>
+
+        <div id="tier-selector" style="display: ${this._config.metric === 'achievements' ? 'block' : 'none'}">
+          <label>Trophy Tier
+            <select id="trophy_tier" .configValue="trophy_tier">
+              <option value="">All Achievements and Trophies</option>
+              ${Object.entries(GAMING_STATUS_TIERS).map(([key, [label]]) => `<option value="${key}" ${this._config.trophy_tier === key ? 'selected' : ''}>PlayStation: ${label} Only</option>`).join("")}
+            </select>
+            <span class="helper-text">Unlocks without a date aren't included.</span>
+          </label>
+        </div>
 
         <div id="window-selector" style="display: ${isAllTimeMetric ? 'none' : 'block'}">
           <label>Time Window
@@ -4186,6 +4277,13 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
           <label>Selected Entities:
             <input type="text" id="selected_entities" .configValue="selected_entities" value="${this._esc(this._config.selected_entities || '')}" placeholder="player1, player2, player3">
             <span class="helper-text">Enter a comma-separated list of player names (or full entity IDs).</span>
+          </label>
+        </div>
+
+        <div id="details-selector" style="display: ${GAMING_STATUS_GAME_METRICS.includes(this._config.metric) ? 'block' : 'none'}">
+          <label>Game Details Artwork
+            <select id="details_artwork" .configValue="details_artwork">${gamingStatusDetailsOptionsHTML(this._config)}</select>
+            <span class="helper-text">${GAMING_STATUS_DETAILS_HELP}</span>
           </label>
         </div>
 
@@ -4250,6 +4348,8 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
         if (field === 'metric') {
             const isAllTime = GAMING_STATUS_ALL_TIME_METRICS.includes(value);
             windowSelector.style.display = isAllTime ? 'none' : 'block';
+            this.shadowRoot.getElementById('tier-selector').style.display = value === 'achievements' ? 'block' : 'none';
+            this.shadowRoot.getElementById('details-selector').style.display = GAMING_STATUS_GAME_METRICS.includes(value) ? 'block' : 'none';
         }
 
         this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: this._config }, bubbles: true, composed: true }));
@@ -4349,6 +4449,9 @@ class GamingStatusRecentActivityCard extends HTMLElement {
       show_platform_gsa: config.show_platform_gsa !== false,
       show_platform_custom: config.show_platform_custom !== false,
       show_platform_discord: config.show_platform_discord !== false,
+      show_platform_epic: gamingStatusShowsStore(config, "epic"),
+      show_platform_ubisoft: gamingStatusShowsStore(config, "ubisoft"),
+      show_platform_gog: gamingStatusShowsStore(config, "gog"),
       show_column_duration: config.show_column_duration !== false,
       show_column_start: config.show_column_start !== undefined ? config.show_column_start !== false : legacyTime,
       show_column_end: config.show_column_end !== undefined ? config.show_column_end !== false : legacyTime,
@@ -4435,7 +4538,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
       + "|" + this.config.show_header
       + "|" + [this.config.show_column_avatar, this.config.show_column_player, this.config.show_column_game, this.config.show_column_platform, this.config.show_column_duration, this.config.show_column_date, this.config.show_column_start, this.config.show_column_end, this.config.show_column_achievement, this.config.show_column_time].join(",")
       + "|" + [this.config.show_hover_player, this.config.show_hover_platform, this.config.show_hover_game, this.config.show_hover_achievement, this.config.show_hover_description, this.config.show_hover_datetime].join(",")
-      + "|" + [this.config.show_platform_steam, this.config.show_platform_xbox, this.config.show_platform_playstation, this.config.show_platform_nintendo, this.config.show_platform_playnite, this.config.show_platform_gsa, this.config.show_platform_custom, this.config.show_platform_discord].join(",")
+      + "|" + [this.config.show_platform_steam, this.config.show_platform_xbox, this.config.show_platform_playstation, this.config.show_platform_nintendo, this.config.show_platform_playnite, this.config.show_platform_gsa, this.config.show_platform_custom, this.config.show_platform_discord, this.config.show_platform_epic, this.config.show_platform_ubisoft, this.config.show_platform_gog].join(",")
       + "|" + trackingEnabled
       + "|" + colorExtraction;
 
@@ -4476,7 +4579,9 @@ class GamingStatusRecentActivityCard extends HTMLElement {
 
       for (const s of sessions) {
         const platformKey = gamingStatusResolvePlatformKey(s.platform, s.platform_key);
-        if (platformKey && this.config[`show_platform_${platformKey}`] === false) continue;
+        const launcherKey = !platformKey || platformKey === "gsa" ? gamingStatusLibraryLauncherKey(s.platform) : null;
+        const filterKey = launcherKey || platformKey;
+        if (filterKey && this.config[`show_platform_${filterKey}`] === false) continue;
 
         // This row's own platform's avatar/gamertag, not the player's
         // overall active-or-recent identity -- a Steam session shows their
@@ -4488,7 +4593,6 @@ class GamingStatusRecentActivityCard extends HTMLElement {
         // An Agent session from Epic/GOG/Ubisoft falls back to that
         // launcher's library-scan account name rather than whatever the
         // Agent sensor is showing now.
-        const launcherKey = platformKey === "gsa" ? gamingStatusLibraryLauncherKey(s.platform) : null;
         const gamertagAttr = GAMING_STATUS_GAMERTAG_ATTR_BY_PLATFORM[launcherKey || platformKey];
         const rowGamertag = s.gamertag
           || (gamertagAttr ? (stateObj.attributes[gamertagAttr] || "") : "");
@@ -4503,6 +4607,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
           : avatar;
 
         rows.push({
+          entity_id: entityId,
           player: playerName,
           shared_from: gamingStatusSharedFrom(stateObj),
           player_gamertag: rowGamertag,
@@ -4554,18 +4659,20 @@ class GamingStatusRecentActivityCard extends HTMLElement {
       for (const u of unlocks) {
         const platformLower = (u.platform || "").toLowerCase();
         const platformKey = ["steam", "xbox", "playstation"].find(k => platformLower.includes(k));
-        if (platformKey && this.config[`show_platform_${platformKey}`] === false) continue;
+        const filterKey = platformKey || gamingStatusLibraryLauncherKey(u.platform);
+        if (filterKey && this.config[`show_platform_${filterKey}`] === false) continue;
 
         // This row's own platform's avatar/gamertag, not the player's
         // overall active-or-recent identity -- see _processSessions for why.
         // Epic/GOG/Ubisoft unlocks carry their launcher's label ("Epic").
-        const gamertagAttr = GAMING_STATUS_GAMERTAG_ATTR_BY_PLATFORM[platformKey || gamingStatusLibraryLauncherKey(u.platform)];
+        const gamertagAttr = GAMING_STATUS_GAMERTAG_ATTR_BY_PLATFORM[filterKey];
         const rowGamertag = gamertagAttr ? (stateObj.attributes[gamertagAttr] || "") : "";
         const platformEntityId = platformKey ? entityId.replace(/_master$/, `_${platformKey}`) : "";
         const platformStateObj = platformEntityId ? this._hass.states[platformEntityId] : null;
         const rowAvatar = (platformStateObj && platformStateObj.attributes.entity_picture) || avatar;
 
         rows.push({
+          entity_id: entityId,
           player: playerName,
           shared_from: gamingStatusSharedFrom(stateObj),
           player_gamertag: rowGamertag,
@@ -4736,6 +4843,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
     this._bodyEl = this.shadowRoot.getElementById("ract-body");
     this._tooltipEl = this.shadowRoot.getElementById("ract-tooltip");
     this.content = this._bodyEl;
+    gamingStatusWireDetails(this, this._bodyEl);
   }
 
   render(rows, trackingEnabled) {
@@ -4750,6 +4858,10 @@ class GamingStatusRecentActivityCard extends HTMLElement {
     } else {
       this._renderSessionsTable(rows);
     }
+  }
+
+  _detailsAttrs(row) {
+    return gamingStatusDetailsAttrs(this, row.game === "Unknown" ? "" : row.game, [row.entity_id]);
   }
 
   _renderSessionsTable(rows) {
@@ -4823,7 +4935,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
       }).join("");
 
       const bg = hasBg ? gamingStatusBackgroundHTML("--ract-bg-url", bgUrl) : null;
-      return `<div class="ract-row ${hasBg ? "has-bg" : "no-bg"}" style="${hasBg ? `--ract-bg-url: ${bg.value};${tintStyle}` : ""}"${bg ? bg.attrs : ""}>${cellsHTML}</div>`;
+      return `<div class="ract-row ${hasBg ? "has-bg" : "no-bg"}" style="${hasBg ? `--ract-bg-url: ${bg.value};${tintStyle}` : ""}"${bg ? bg.attrs : ""}${this._detailsAttrs(row)}>${cellsHTML}</div>`;
     }).join("");
     gamingStatusWatchBackgrounds(this._bodyEl);
   }
@@ -4915,7 +5027,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
       }).join("");
 
       const bg = hasBg ? gamingStatusBackgroundHTML("--ract-bg-url", bgUrl) : null;
-      return `<div class="ract-row ${hasBg ? "has-bg" : "no-bg"}" style="${hasBg ? `--ract-bg-url: ${bg.value};${tintStyle}` : ""}"${bg ? bg.attrs : ""}>${cellsHTML}</div>`;
+      return `<div class="ract-row ${hasBg ? "has-bg" : "no-bg"}" style="${hasBg ? `--ract-bg-url: ${bg.value};${tintStyle}` : ""}"${bg ? bg.attrs : ""}${this._detailsAttrs(row)}>${cellsHTML}</div>`;
     }).join("");
     gamingStatusWatchBackgrounds(this._bodyEl);
 
@@ -4958,7 +5070,9 @@ class GamingStatusRecentActivityCard extends HTMLElement {
       const inner = imgUrl
         ? `<img src="${escapeHTML(gamingStatusArtUrl(imgUrl))}" alt="" loading="lazy" style="object-fit: ${objectFit};">`
         : `<ha-icon icon="mdi:trophy" style="width: 48px; height: 48px; --mdc-icon-size: 48px; color: var(--secondary-text-color); opacity: 0.6;"></ha-icon>`;
-      return `<div class="ract-icon-cell" data-idx="${i}" style="background: ${cellBg};">${inner}</div>`;
+      const details = this._detailsAttrs(row);
+      const label = details ? ` aria-label="${escapeHTML(`${row.name}, ${row.game}`)}"` : "";
+      return `<div class="ract-icon-cell" data-idx="${i}" style="background: ${cellBg};"${details}${label}>${inner}</div>`;
     }).join("");
 
     // "Four MOST RECENT icons" -- recency order is preserved even for older,
@@ -5038,6 +5152,7 @@ class GamingStatusRecentActivityEditor extends HTMLElement {
     const availablePlatforms = eventType === "sessions" ? gamingStatusGetSessionPlatforms(this._hass) : gamingStatusGetAvailablePlatforms(this._hass);
     const colorExtractionEnabled = gamingStatusIsColorExtractionEnabled(this._hass);
     const platformKeys = eventType === "sessions" ? Object.keys(GAMING_STATUS_PLATFORM_LABELS) : ["steam", "xbox", "playstation"];
+    const stores = gamingStatusGetStores(this._hass);
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -5079,11 +5194,13 @@ class GamingStatusRecentActivityEditor extends HTMLElement {
         <hr>
         <div>
           <div class="section-title">Platforms</div>
-          <div class="helper-text">Only include ${eventType === "sessions" ? "sessions" : "unlocks"} from the checked platforms.</div>
+          <div class="helper-text">Only include ${eventType === "sessions" ? "sessions" : "unlocks"} from the selected platforms.</div>
           <div class="checkbox-group">
             ${platformKeys
               .filter(key => !availablePlatforms || availablePlatforms.has(key))
               .map(key => `<label><input type="checkbox" data-field="show_platform_${key}" ${this._config[`show_platform_${key}`] !== false ? "checked" : ""}> ${gamingStatusPlatformEditorLabel(key)}</label>`).join("")}
+            ${stores
+              .map(key => `<label><input type="checkbox" data-field="show_platform_${key}" ${gamingStatusShowsStore({ ...this._config, event_type: eventType }, key) ? "checked" : ""}> ${GAMING_STATUS_LIBRARY_ONLY_LABELS[key]}</label>`).join("")}
           </div>
         </div>
         <hr>
@@ -5263,6 +5380,12 @@ class GamingStatusRecentActivityEditor extends HTMLElement {
           <label><input type="checkbox" data-field="show_hover_description" ${this._config.show_hover_description !== false ? "checked" : ""}> Show Achievement Description on Hover</label>
           <div class="helper-text">Hovering the Achievement column shows its description text, when the platform provided one -- some entries (especially "secret" Steam achievements) have none.</div>
         </div>` : ""}
+        <hr>
+        <div>
+          <div class="section-title">Game Details Artwork</div>
+          <select id="details_artwork">${gamingStatusDetailsOptionsHTML(this._config)}</select>
+          <div class="helper-text">${GAMING_STATUS_DETAILS_HELP}</div>
+        </div>
       </div>
     `;
 
@@ -5272,6 +5395,11 @@ class GamingStatusRecentActivityEditor extends HTMLElement {
 
     this.shadowRoot.getElementById("title").addEventListener("change", (ev) => {
       this._config = { ...this._config, title: ev.target.value };
+      fireChanged();
+    });
+
+    this.shadowRoot.getElementById("details_artwork").addEventListener("change", (ev) => {
+      this._config = { ...this._config, details_artwork: ev.target.value };
       fireChanged();
     });
 
@@ -5402,7 +5530,11 @@ class GamingStatusRecentActivityEditor extends HTMLElement {
     this.shadowRoot.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
       checkbox.addEventListener("change", (ev) => {
         const field = ev.target.dataset.field;
-        this._config = { ...this._config, [field]: ev.target.checked };
+        // The stores follow GSA until they're set, so save what their own
+        // checkboxes show before GSA changes.
+        const kept = field !== "show_platform_gsa" ? {} : Object.fromEntries(
+          stores.map(key => [`show_platform_${key}`, gamingStatusShowsStore({ ...this._config, event_type: eventType }, key)]));
+        this._config = { ...this._config, ...kept, [field]: ev.target.checked };
         fireChanged();
         // "Description" is only shown (and only relevant) when "Achievement"
         // itself is on -- re-render so it appears/disappears immediately.
@@ -6967,6 +7099,9 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
       show_platform_steam: config.show_platform_steam !== false,
       show_platform_xbox: config.show_platform_xbox !== false,
       show_platform_playstation: config.show_platform_playstation !== false,
+      show_platform_epic: config.show_platform_epic !== false,
+      show_platform_ubisoft: config.show_platform_ubisoft !== false,
+      show_platform_gog: config.show_platform_gog !== false,
       filter,
       exclude_playstation_no_platinum: config.exclude_playstation_no_platinum === true,
       // 0 = off (default -- no existing config should suddenly start hiding
@@ -7037,6 +7172,7 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
     if (!this.config) return;
 
     const targetEntityId = this._resolveTargetEntityId(hass);
+    this._playerId = targetEntityId.replace(/_library_summary$/, "_master");
 
     // Cheap pre-check before ever touching the (potentially large) games
     // array below -- last_updated changes whenever this entity's state OR
@@ -7061,6 +7197,9 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
       this.config.show_platform_steam,
       this.config.show_platform_xbox,
       this.config.show_platform_playstation,
+      this.config.show_platform_epic,
+      this.config.show_platform_ubisoft,
+      this.config.show_platform_gog,
     ].join("|");
     if (this._lastCheapFingerprint === cheapFingerprint) return;
     this._lastCheapFingerprint = cheapFingerprint;
@@ -7177,6 +7316,7 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
     this._bodyEl = this.shadowRoot.getElementById("ct-body");
     this._tooltipEl = this.shadowRoot.getElementById("ct-tooltip");
     this.content = this._bodyEl;
+    gamingStatusWireDetails(this, this._bodyEl);
   }
 
   render(games) {
@@ -7226,12 +7366,15 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
 
     this._bodyEl.innerHTML = `<div class="ct-grid${totalRows > maxRows ? " scrollable" : ""}" style="${gridStyle}">` +
       games.map((g, i) => `
-        <div class="ct-cell" data-idx="${i}">
+        <div class="ct-cell" data-idx="${i}" aria-label="${escapeHTML(g.title)}"${gamingStatusDetailsAttrs(this, g.title, [this._playerId])}>
           <img src="${escapeHTML(gamingStatusArtUrl(g.art))}" alt="" loading="lazy" style="${imgStyle}">
         </div>`).join("") +
       `</div>`;
 
-    const checkedPlatformCount = [this.config.show_platform_steam, this.config.show_platform_xbox, this.config.show_platform_playstation].filter(Boolean).length;
+    // Epic, Ubisoft, and GOG count only once they have a game here: they're
+    // selected on cards saved before they had a checkbox.
+    const checkedPlatformCount = [this.config.show_platform_steam, this.config.show_platform_xbox, this.config.show_platform_playstation].filter(Boolean).length
+      + Object.keys(GAMING_STATUS_LIBRARY_ONLY_LABELS).filter(key => games.some(g => g.platform === key)).length;
     gamingStatusWireHtmlTooltip(this._bodyEl, this._tooltipEl, ".ct-cell", (el) => {
       const g = games[parseInt(el.getAttribute("data-idx"), 10)];
       if (!g) return "";
@@ -7246,7 +7389,7 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
         return `${escapeHTML(g.title)} (${escapeHTML(g.console)})`;
       }
       if (checkedPlatformCount > 1) {
-        const platformLabel = GAMING_STATUS_PLATFORM_LABELS[g.platform] || g.platform;
+        const platformLabel = GAMING_STATUS_LIBRARY_ONLY_LABELS[g.platform] || GAMING_STATUS_PLATFORM_LABELS[g.platform] || g.platform;
         return `${escapeHTML(g.title)} (${escapeHTML(platformLabel)})`;
       }
       return escapeHTML(g.title);
@@ -7334,14 +7477,14 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
       let color;
       if (usePlatformColors) {
         const platformLower = row.platform.toLowerCase();
-        const tintKey = Object.keys(GAMING_STATUS_PLATFORM_TINTS).find(k => platformLower.includes(k));
-        color = tintKey ? `rgb(${GAMING_STATUS_PLATFORM_TINTS[tintKey]})` : "var(--primary-color)";
+        const tintKey = Object.keys(GAMING_STATUS_LIBRARY_TINTS).find(k => platformLower.includes(k));
+        color = tintKey ? `rgb(${GAMING_STATUS_LIBRARY_TINTS[tintKey]})` : "var(--primary-color)";
       } else {
         color = palette[index % palette.length];
       }
       const pct = Math.max(gamingStatusNum(row.percent), 2);
       html += `
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;"${gamingStatusDetailsAttrs(this, row.title, [this._playerId])}>
           <div style="width: 140px; flex-shrink: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; font-weight: 500; color: var(--primary-text-color);">
             ${escapeHTML(row.title)}
           </div>
@@ -7393,7 +7536,8 @@ class GamingStatusCompletionTrackerEditor extends HTMLElement {
     const effectiveSingleEntity = gamingStatusEffectiveSingleEntity(this._config, playerEntities);
     const entityOptions = gamingStatusPlayerOptionsHTML(playerEntities, effectiveSingleEntity, (s) => this._esc(s));
     const availablePlatforms = gamingStatusGetAvailablePlatforms(this._hass);
-    const completionPlatforms = ["steam", "xbox", "playstation"];
+    const completionPlatforms = ["steam", "xbox", "playstation"].filter(key => !availablePlatforms || availablePlatforms.has(key))
+      .concat(Object.keys(GAMING_STATUS_LIBRARY_ONLY_LABELS).filter(key => gamingStatusHasLibrary(this._hass, key)));
     const filter = this._config.filter === "near" ? "near" : "complete";
     // Ranked List isn't offered for 100% Complete -- fall back to Grid for
     // display purposes if a saved config had it selected under Near
@@ -7446,11 +7590,10 @@ class GamingStatusCompletionTrackerEditor extends HTMLElement {
         <hr>
         <div>
           <div class="section-title">Platforms</div>
-          <div class="helper-text">Only include ${filter === "near" ? "in-progress" : "100%-complete"} games from the checked platforms.</div>
+          <div class="helper-text">Only include ${filter === "near" ? "in-progress" : "100%-complete"} games from the selected platforms.</div>
           <div class="checkbox-group">
             ${completionPlatforms
-              .filter(key => !availablePlatforms || availablePlatforms.has(key))
-              .map(key => `<label><input type="checkbox" data-field="show_platform_${key}" ${this._config[`show_platform_${key}`] !== false ? "checked" : ""}> ${gamingStatusPlatformEditorLabel(key)}</label>`).join("")}
+              .map(key => `<label><input type="checkbox" data-field="show_platform_${key}" ${this._config[`show_platform_${key}`] !== false ? "checked" : ""}> ${GAMING_STATUS_LIBRARY_ONLY_LABELS[key] || gamingStatusPlatformEditorLabel(key)}</label>`).join("")}
           </div>
         </div>
         ${filter === "complete" && this._config.show_platform_playstation !== false ? `
@@ -7544,6 +7687,13 @@ class GamingStatusCompletionTrackerEditor extends HTMLElement {
           <div class="helper-text">Comma-separated hex colors, e.g. #FFBE0B, #FB5607</div>
           <input type="text" id="custom_colors" value="${this._esc(this._config.custom_colors || "")}">
         </div>` : ""}` : ""}
+        ${displayMode !== "slideshow" ? `
+        <hr>
+        <div>
+          <div class="section-title">Game Details Artwork</div>
+          <select id="details_artwork">${gamingStatusDetailsOptionsHTML(this._config)}</select>
+          <div class="helper-text">${GAMING_STATUS_DETAILS_HELP}</div>
+        </div>` : ""}
       </div>
     `;
 
@@ -7560,6 +7710,14 @@ class GamingStatusCompletionTrackerEditor extends HTMLElement {
       this._config = { ...this._config, single_entity: ev.target.value };
       fireChanged();
     });
+
+    const detailsArtwork = this.shadowRoot.getElementById("details_artwork");
+    if (detailsArtwork) {
+      detailsArtwork.addEventListener("change", (ev) => {
+        this._config = { ...this._config, details_artwork: ev.target.value };
+        fireChanged();
+      });
+    }
 
     this.shadowRoot.querySelectorAll('input[name="filter"]').forEach((radio) => {
       radio.addEventListener("change", (ev) => {
@@ -7861,6 +8019,7 @@ class GamingStatusStatsCard extends HTMLElement {
     if (!this.config) return;
 
     const targetEntityId = this._resolveTargetEntityId(hass);
+    this._playerId = targetEntityId.replace(/_library_summary$/, "_master");
     const hash = [
       gamingStatusLibraryFingerprint(hass, targetEntityId),
       GAMING_STATUS_STAT_KEYS.map(key => this.config[`show_stat_${key}`]).join(","),
@@ -8255,6 +8414,7 @@ class GamingStatusLibraryCard extends HTMLElement {
     if (!this.config) return;
 
     const targetEntityId = this._resolveTargetEntityId(hass);
+    this._playerId = targetEntityId.replace(/_library_summary$/, "_master");
 
     // Cheap pre-check before ever touching the (potentially large) games
     // array below -- last_updated changes whenever this entity's state OR
@@ -8409,6 +8569,7 @@ class GamingStatusLibraryCard extends HTMLElement {
         }, 120);
       });
       this.content = this._bodyEl;
+      gamingStatusWireDetails(this, this._bodyEl);
     }
 
     this._titleEl.textContent = this.config.title || "";
@@ -8566,7 +8727,7 @@ class GamingStatusLibraryCard extends HTMLElement {
         }
 
         return `
-          <div class="lb-row${isHero ? " hero-layout" : ""}" style="min-height: ${thumb.rowHeight - 16}px;">
+          <div class="lb-row${isHero ? " hero-layout" : ""}" style="min-height: ${thumb.rowHeight - 16}px;"${gamingStatusDetailsAttrs(this, g.title, [this._playerId])}${this.config.show_field_title ? "" : ` aria-label="${escapeHTML(g.title || "Unknown")}"`}>
             ${imgHtml}
             <div class="lb-data">${lines.join("")}</div>
           </div>`;
@@ -8684,10 +8845,8 @@ class GamingStatusLibraryEditor extends HTMLElement {
     const libraryPlatforms = GamingStatusLibraryCard.PLATFORMS;
     // Epic, Ubisoft and GOG have no status sensor, so they're "available" when
     // any player has their library sensor rather than a platform sensor.
-    const hasLibrary = (key) => !this._hass || Object.keys(this._hass.states).some(k =>
-      k.startsWith("sensor.gaming_status_") && k.endsWith(`_library_${key}`));
     const isAvailable = (key) => GamingStatusLibraryCard.OPTIONAL_PLATFORMS.includes(key)
-      ? hasLibrary(key)
+      ? gamingStatusHasLibrary(this._hass, key)
       : (!availablePlatforms || availablePlatforms.has(key));
     const platformLabel = (key) => GAMING_STATUS_LIBRARY_ONLY_LABELS[key] || gamingStatusPlatformEditorLabel(key);
 
@@ -8773,6 +8932,12 @@ class GamingStatusLibraryEditor extends HTMLElement {
             <label><input type="checkbox" data-field="show_field_counts" ${this._config.show_field_counts !== false ? "checked" : ""}> Achievement/Trophy Counts</label>
           </div>
         </div>
+        <hr>
+        <div>
+          <div class="section-title">Game Details Artwork</div>
+          <select id="details_artwork">${gamingStatusDetailsOptionsHTML(this._config)}</select>
+          <div class="helper-text">${GAMING_STATUS_DETAILS_HELP}</div>
+        </div>
       </div>
     `;
 
@@ -8797,6 +8962,11 @@ class GamingStatusLibraryEditor extends HTMLElement {
 
     this.shadowRoot.getElementById("sort_by").addEventListener("change", (ev) => {
       this._config = { ...this._config, sort_by: ev.target.value };
+      fireChanged();
+    });
+
+    this.shadowRoot.getElementById("details_artwork").addEventListener("change", (ev) => {
+      this._config = { ...this._config, details_artwork: ev.target.value };
       fireChanged();
     });
 
@@ -10085,6 +10255,332 @@ class GamingStatusCalendarEditor extends HTMLElement {
 }
 
 // ====================================================================
+// GAME DETAILS POP-UP
+// ====================================================================
+// Selecting a game on the Leaderboard, Recent Activity, Completion Tracker,
+// and Library cards opens what's saved about it. The integration answers
+// from what it already has, so opening it never asks a store for anything.
+
+const GAMING_STATUS_DETAILS_ARTWORK = [["cover", "Cover Art"], ["logo", "Logo Art"], ["none", "None"]];
+const GAMING_STATUS_DETAILS_HELP = "Select a game on the card to see its play history. This is the artwork shown there. If a game doesn't have it, the other kind is used.";
+// How many achievements are listed before Show All.
+const GAMING_STATUS_DETAILS_UNLOCKS = 10;
+
+function gamingStatusDetailsArtwork(config) {
+  return GAMING_STATUS_DETAILS_ARTWORK.some(([key]) => key === config.details_artwork) ? config.details_artwork : "cover";
+}
+
+function gamingStatusDetailsOptionsHTML(config) {
+  const current = gamingStatusDetailsArtwork(config);
+  return GAMING_STATUS_DETAILS_ARTWORK
+    .map(([key, label]) => `<option value="${key}" ${current === key ? "selected" : ""}>${label}</option>`).join("");
+}
+
+// The attributes that make an element open a game's details, or "" where
+// there are none to show: on the public page, and for friends' players,
+// whose play history is in their own Home Assistant.
+function gamingStatusDetailsAttrs(card, game, entityIds) {
+  const hass = card._hass;
+  if (!hass || hass.readOnly || !hass.callWS || !game) return "";
+  const ids = entityIds.filter(id => /_master$/.test(id) && hass.states[id] && !gamingStatusSharedFrom(hass.states[id]));
+  if (!ids.length) return "";
+  return ` data-details="${gamingStatusEscapeHTML(game)}" data-details-players="${gamingStatusEscapeHTML(ids.join())}" role="button" tabindex="0" aria-haspopup="dialog"`;
+}
+
+// Listens on the element the rows are drawn in, so rows added later work too.
+function gamingStatusWireDetails(card, container) {
+  const style = document.createElement("style");
+  style.textContent = "[data-details] { cursor: pointer; outline-offset: -2px; }";
+  card.shadowRoot.append(style);
+  const open = (ev) => {
+    const el = ev.target.closest("[data-details]");
+    if (!el) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (card._tooltipEl) card._tooltipEl.style.display = "none";
+    gamingStatusOpenDetails(card, el.dataset.details, el.dataset.detailsPlayers.split(","));
+  };
+  container.addEventListener("click", open);
+  container.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") open(ev);
+  });
+}
+
+function gamingStatusDetailsDate(value) {
+  // Days are anchored to noon, so no time zone moves them to another day.
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value || "") ? `${value}T12:00:00` : value || "");
+  return isNaN(date) ? "" : date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function gamingStatusDetailsError(error) {
+  if (error.code === "unknown_command") return "Update Gaming Status to the newest release to see game details.";
+  if (error.code === "not_found") return "This player's play history isn't saved in this Home Assistant.";
+  if (error.code === "unauthorized") return "You don't have permission to see this player's play history.";
+  return "Couldn't load this game's details.";
+}
+
+// A bar for each month, or each year once there are too many months.
+function gamingStatusDetailsChartHTML(data) {
+  const bars = data.bars || [];
+  const most = Math.max(0, ...bars.map(b => b.seconds));
+  // One bar says nothing the total doesn't.
+  if (bars.length < 2 || !most) return "";
+  const yearly = data.unit === "year";
+  const name = (bar) => new Date(`${bar.start}T12:00:00`)
+    .toLocaleDateString(undefined, yearly ? { year: "numeric" } : { month: "short", year: "numeric" });
+  const best = bars.findIndex(b => b.seconds === most);
+  return `
+    <h3>Playtime by ${yearly ? "Year" : "Month"}</h3>
+    <div class="chart" role="list">${bars.map((bar, i) => {
+      const label = `${name(bar)}: ${gamingStatusHoursMinutes(bar.seconds)}`;
+      return `<div class="slot" role="listitem" tabindex="0" data-tip="${gamingStatusEscapeHTML(label)}" aria-label="${gamingStatusEscapeHTML(label)}">`
+        + (i === best ? `<span class="most" aria-hidden="true">${gamingStatusHoursMinutes(most)}</span>` : "")
+        + `<div class="bar" style="height:${bar.seconds ? Math.max(2, bar.seconds / most * 100) : 0}%"></div></div>`;
+    }).join("")}</div>
+    <div class="ends"><span>${gamingStatusEscapeHTML(name(bars[0]))}</span><span>${gamingStatusEscapeHTML(name(bars[bars.length - 1]))}</span></div>`;
+}
+
+function gamingStatusDetailsUnlockHTML(unlock) {
+  const escapeHTML = gamingStatusEscapeHTML;
+  return `
+    <li>${gamingStatusUnlockIconHTML(unlock)}
+      <div><div class="name">${escapeHTML(unlock.name || "Achievement")}</div>
+      ${unlock.description ? `<div class="sub">${escapeHTML(unlock.description)}</div>` : ""}</div>
+      <div class="sub when">${escapeHTML(gamingStatusDetailsDate(unlock.unlocked_at))}</div>
+    </li>`;
+}
+
+function gamingStatusDetailsBodyHTML(data) {
+  const escapeHTML = gamingStatusEscapeHTML;
+  const date = (session) => session ? escapeHTML(gamingStatusDetailsDate(session.start)) : "";
+  const storeName = (key) => GAMING_STATUS_LIBRARY_ONLY_LABELS[key] || GAMING_STATUS_PLATFORM_LABELS[key] || key;
+  const tile = (label, value, sub) => `<div class="tile"><div class="sub">${label}</div><div class="value">${escapeHTML(value)}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
+  const count = data.achievement_count || 0;
+  const played = data.total_seconds > 0 || data.session_count > 0;
+  let html = "";
+  if (played) {
+    html += `<div class="tiles">
+      ${tile("Time played", gamingStatusHoursMinutes(data.total_seconds))}
+      ${tile("Sessions", data.session_count.toLocaleString())}
+      ${data.longest_session ? tile("Longest session", gamingStatusHoursMinutes(data.longest_session.seconds), date(data.longest_session)) : ""}
+    </div>`;
+  } else {
+    html += `<p class="sub">${data.playing_now ? "The first session is still going." : "No sessions of this game are saved."}</p>`;
+  }
+
+  const facts = [];
+  if (data.first_session) facts.push(["First session", date(data.first_session)]);
+  if (data.last_session) facts.push(["Last session", `${date(data.last_session)}, ${gamingStatusHoursMinutes(data.last_session.seconds)}`]);
+  const platforms = Object.entries(data.platforms || {}).sort((a, b) => b[1] - a[1]);
+  if (platforms.length) {
+    facts.push([platforms.length > 1 ? "Platforms" : "Platform", platforms.length > 1
+      ? platforms.map(([name, seconds]) => `${escapeHTML(name)} ${gamingStatusHoursMinutes(seconds)}`).join("<br>")
+      : escapeHTML(platforms[0][0])]);
+  }
+  for (const entry of data.library || []) {
+    const name = escapeHTML(storeName(entry.platform));
+    if (entry.achievements_total > 0 && entry.achievements_earned != null) {
+      facts.push([`${name} ${entry.platform === "playstation" ? "trophies" : "achievements"}`,
+        `${gamingStatusNum(entry.achievements_earned)} of ${gamingStatusNum(entry.achievements_total)}${entry.percent == null ? "" : ` (${Math.round(entry.percent * 10) / 10}%)`}`]);
+    }
+    // The store's own total, which includes play from before anything was saved here.
+    if (entry.playtime_hours > 0) facts.push([`${name} lifetime playtime`, `${(Math.round(entry.playtime_hours * 10) / 10).toLocaleString()}h`]);
+  }
+  if (facts.length) html += `<dl>${facts.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}</dl>`;
+
+  html += gamingStatusDetailsChartHTML(data);
+
+  const unlocks = data.achievements || [];
+  if (unlocks.length) {
+    html += `<h3>Achievements Unlocked (${count.toLocaleString()})</h3>
+      <ul class="unlocks">${unlocks.slice(0, GAMING_STATUS_DETAILS_UNLOCKS).map(gamingStatusDetailsUnlockHTML).join("")}</ul>
+      ${unlocks.length > GAMING_STATUS_DETAILS_UNLOCKS ? `<button type="button" class="all">Show ${unlocks.length < count ? `Newest ${unlocks.length}` : "All"}</button>` : ""}`;
+  }
+  const since = gamingStatusDetailsDate(data.saved_since);
+  if (since) html += `<p class="sub note">Play history saved here starts on ${escapeHTML(since)}. Earlier play isn't included.</p>`;
+  return html;
+}
+
+const GAMING_STATUS_DETAILS_CSS = `
+  dialog { box-sizing: border-box; width: min(480px, calc(100vw - 24px)); max-height: min(720px, calc(100dvh - 24px)); padding: 0; border: 0; overflow: hidden;
+    border-radius: var(--ha-dialog-border-radius, 16px); color: var(--primary-text-color, #212121); font-family: var(--ha-font-family-body, Roboto, sans-serif); font-size: 14px; line-height: 1.4; text-align: start;
+    background: var(--ha-dialog-surface-background, var(--mdc-theme-surface, var(--card-background-color, #fff))); box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4); }
+  dialog[open] { display: flex; flex-direction: column; }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+  .scroll { overflow-y: auto; padding: 20px; }
+  .close { position: absolute; top: 8px; right: 8px; z-index: 1; width: 36px; height: 36px; border: 0; border-radius: 50%; padding: 6px; cursor: pointer; background: var(--secondary-background-color, #eee); color: inherit; }
+  .close svg { display: block; width: 24px; height: 24px; fill: currentColor; }
+  .head { display: flex; gap: 16px; align-items: center; min-height: 36px; padding-right: 36px; }
+  .head img { display: block; }
+  .cover { flex: 0 0 auto; }
+  .cover img { width: 96px; max-height: 144px; object-fit: contain; border-radius: 6px; }
+  /* Logos are often white with nothing behind them. */
+  .logo { background: #1c1c1e; margin: -20px -20px 16px; padding: 24px 56px; }
+  .logo img { display: block; margin: auto; max-width: 100%; height: 96px; object-fit: contain; }
+  .who { min-width: 0; flex: 1; }
+  h2 { margin: 0 0 4px; font-size: 20px; font-weight: 500; line-height: 1.25; overflow-wrap: anywhere; }
+  h3 { margin: 20px 0 8px; font-size: 14px; font-weight: 600; }
+  select { max-width: 100%; padding: 6px; font: inherit; color: inherit; background: var(--secondary-background-color, #eee); border: 1px solid var(--divider-color, #ccc); border-radius: 4px; }
+  .sub { font-size: 12px; color: var(--secondary-text-color, #666); }
+  p.sub { margin: 16px 0 0; }
+  .now { color: var(--primary-text-color); font-size: 12px; margin-top: 4px; }
+  .now::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--success-color, #43a047); }
+  .tiles { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .tile { flex: 1 1 110px; padding: 10px 12px; border-radius: 8px; background: var(--secondary-background-color, #eee); }
+  .value { font-size: 20px; font-weight: 600; }
+  dl { margin: 12px 0 0; }
+  dl div { display: flex; justify-content: space-between; gap: 16px; padding: 7px 0; border-bottom: 1px solid var(--divider-color, #ddd); }
+  dt { color: var(--secondary-text-color, #666); }
+  dd { margin: 0; text-align: end; }
+  .chart { display: flex; align-items: flex-end; height: 88px; padding-top: 16px; border-bottom: 1px solid var(--divider-color, #ddd); }
+  .slot { position: relative; flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+  .bar { width: calc(100% - 2px); max-width: 24px; border-radius: 4px 4px 0 0; background: var(--primary-color, #03a9f4); }
+  .slot:hover .bar, .slot:focus-visible .bar { filter: brightness(1.2); }
+  /* The tallest bar fills its slot, so this sits just above it. */
+  .most { position: absolute; bottom: 100%; font-size: 11px; line-height: 16px; white-space: nowrap; }
+  .slot:first-child .most { left: 0; }
+  .slot:last-child .most { right: 0; }
+  .ends { display: flex; justify-content: space-between; margin-top: 4px; font-size: 11px; color: var(--secondary-text-color, #666); }
+  .unlocks { list-style: none; margin: 0; padding: 0; }
+  .unlocks li { display: grid; grid-template-columns: 36px 1fr auto; gap: 10px; align-items: center; padding: 6px 0; }
+  .unlocks .name { font-weight: 500; }
+  .unlocks .name, .unlocks .sub { overflow-wrap: anywhere; }
+  .unlocks .when { white-space: nowrap; }
+  .art { width: 36px; height: 36px; border-radius: 4px; overflow: hidden; }
+  .art img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .art .official { box-sizing: border-box; padding: 2px; object-fit: contain; }
+  .art svg { display: block; width: 22px; height: 22px; padding: 7px; }
+  .art img ~ svg, .art .own ~ .official { display: none; }
+  .all { margin-top: 8px; padding: 8px 14px; font: inherit; cursor: pointer; border: 1px solid var(--divider-color, #ccc); border-radius: 4px; background: transparent; color: inherit; }
+  .tip { position: fixed; z-index: 2; display: none; pointer-events: none; padding: 5px 9px; border-radius: 4px; font-size: 12px; white-space: nowrap; background: rgba(20, 20, 20, 0.92); color: #fff; }`;
+
+// The first of these addresses that loads, in a box of its kind.
+function gamingStatusDetailsShowArt(dialog, data, wanted) {
+  const cover = dialog.querySelector(".cover"), logo = dialog.querySelector(".logo");
+  cover.hidden = logo.hidden = true;
+  cover.replaceChildren();
+  logo.replaceChildren();
+  if (wanted === "none") return;
+  const kinds = wanted === "logo" ? ["logo", "cover"] : ["cover", "logo"];
+  const tryNext = () => {
+    const kind = kinds.shift();
+    if (!kind) return;
+    const url = gamingStatusArtUrl(data[`${kind}_art`]);
+    if (!url) return tryNext();
+    const box = kind === "logo" ? logo : cover;
+    const img = document.createElement("img");
+    img.alt = "";
+    img.addEventListener("error", () => {
+      box.hidden = true;
+      img.remove();
+      tryNext();
+    });
+    img.src = url;
+    box.append(img);
+    box.hidden = false;
+  };
+  tryNext();
+}
+
+function gamingStatusOpenDetails(card, game, entityIds) {
+  const escapeHTML = gamingStatusEscapeHTML;
+  const hass = card._hass;
+  // In a shadow root of its own, inside the card's: the view's theme reaches
+  // it there, and the card's own styles don't.
+  const host = document.createElement("div");
+  const root = host.attachShadow({ mode: "open" });
+  const names = entityIds.map(id => gamingStatusCleanPlayerName(hass.states[id].attributes.friendly_name || id));
+  root.innerHTML = `
+    <style>${GAMING_STATUS_DETAILS_CSS}</style>
+    <dialog aria-labelledby="game">
+      <button type="button" class="close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button>
+      <div class="scroll">
+        <div class="logo" hidden></div>
+        <div class="head">
+          <div class="cover" hidden></div>
+          <div class="who">
+            <h2 id="game">${escapeHTML(game)}</h2>
+            ${names.length > 1
+              ? `<select aria-label="Player">${names.map((name, i) => `<option value="${i}">${escapeHTML(name)}</option>`).join("")}</select>`
+              : `<div class="sub">${escapeHTML(names[0])}</div>`}
+            <div class="now" hidden>Playing now</div>
+          </div>
+        </div>
+        <div class="body" aria-live="polite"></div>
+      </div>
+      <div class="tip"></div>
+    </dialog>`;
+  const dialog = root.querySelector("dialog");
+  const body = root.querySelector(".body");
+  const tip = root.querySelector(".tip");
+
+  let asked = 0;
+  const load = (entityId) => {
+    const mine = ++asked;
+    if (body.hasChildNodes()) body.style.opacity = "0.5";
+    else body.innerHTML = `<p class="sub">Loading\u2026</p>`;
+    hass.callWS({ type: "gaming_status/game_details", entity_id: entityId, game }).then((data) => {
+      if (mine !== asked) return;
+      body.style.opacity = "";
+      root.querySelector("h2").textContent = data.game || game;
+      root.querySelector(".now").hidden = !data.playing_now;
+      gamingStatusDetailsShowArt(dialog, data, gamingStatusDetailsArtwork(card.config));
+      body.innerHTML = gamingStatusDetailsBodyHTML(data);
+      const all = body.querySelector(".all");
+      if (all) {
+        all.addEventListener("click", () => {
+          const list = body.querySelector(".unlocks");
+          const next = list.children.length;
+          list.insertAdjacentHTML("beforeend", data.achievements.slice(next).map(gamingStatusDetailsUnlockHTML).join(""));
+          all.remove();
+          // Keep the keyboard's place, now that the button is gone.
+          list.children[next].tabIndex = -1;
+          list.children[next].focus();
+        });
+      }
+    }).catch((error) => {
+      if (mine !== asked) return;
+      body.style.opacity = "";
+      root.querySelector(".now").hidden = true;
+      body.innerHTML = `<p class="sub">${escapeHTML(gamingStatusDetailsError(error || {}))}</p>`;
+    });
+  };
+
+  const showTip = (slot) => {
+    if (!slot) {
+      tip.style.display = "none";
+      return;
+    }
+    tip.textContent = slot.dataset.tip;
+    tip.style.display = "block";
+    const at = slot.getBoundingClientRect();
+    const left = at.left + at.width / 2 - tip.offsetWidth / 2;
+    tip.style.left = `${Math.max(4, Math.min(left, innerWidth - tip.offsetWidth - 4))}px`;
+    tip.style.top = `${at.top - 14}px`;
+  };
+  body.addEventListener("pointerover", (ev) => showTip(ev.target.closest(".slot")));
+  body.addEventListener("pointerleave", () => showTip(null));
+  body.addEventListener("focusin", (ev) => showTip(ev.target.closest(".slot")));
+  body.addEventListener("focusout", () => showTip(null));
+  root.querySelector(".scroll").addEventListener("scroll", () => showTip(null), { passive: true });
+  // An image that won't load gives way to what's behind it. Errors don't bubble.
+  body.addEventListener("error", (ev) => { if (ev.target.localName === "img") ev.target.remove(); }, true);
+
+  const select = root.querySelector("select");
+  if (select) select.addEventListener("change", () => load(entityIds[select.value]));
+  root.querySelector(".close").addEventListener("click", () => dialog.close());
+  // Only a click outside the box lands on the dialog itself.
+  dialog.addEventListener("click", (ev) => { if (ev.target === dialog) dialog.close(); });
+  dialog.addEventListener("close", () => {
+    asked++;
+    host.remove();
+  });
+  card.shadowRoot.append(host);
+  dialog.showModal();
+  load(entityIds[0]);
+}
+
+// ====================================================================
 // REGISTRATION
 // ====================================================================
 
@@ -10098,6 +10594,43 @@ function gamingStatusDefine(name, cls) {
 function gamingStatusAddCustomCard(info) {
   window.customCards = window.customCards || [];
   if (!window.customCards.some(c => c.type === info.type)) window.customCards.push(info);
+}
+
+// Whether the viewer gave this card a height on a Sections dashboard, rather
+// than the automatic one.
+function gamingStatusHasFixedRows(config) {
+  return typeof config?.grid_options?.rows === "number";
+}
+
+// Sizes on a Sections dashboard, where a section is 12 columns wide. The
+// height is automatic, because every card's depends on what's in it. One
+// that's been given a height scrolls inside it, instead of covering the card
+// below.
+for (const [cls, min_columns, min_rows] of [
+  [GamingStatusCard, 6, 2],
+  [GamingSlideshowCard, 6, 2],
+  [GamingStatusWeeklyActivityCard, 9, 4],
+  [GamingStatusDonutCard, 6, 3],
+  [GamingStatusLeaderboardCard, 9, 2],
+  [GamingStatusRecentActivityCard, 9, 2],
+  [GamingStatusGameManagementCard, 6, 4],
+  [GamingStatusPlaystationTrophiesCard, 9, 3],
+  [GamingStatusCompletionTrackerCard, 6, 3],
+  [GamingStatusStatsCard, 6, 3],
+  [GamingStatusLibraryCard, 6, 4],
+  [GamingStatusGamercardCard, 9, 3],
+  [GamingStatusCalendarCard, 6, 4],
+]) {
+  cls.prototype.getGridOptions = () => ({ columns: 12, rows: "auto", min_columns, min_rows });
+  const setConfig = cls.prototype.setConfig;
+  cls.prototype.setConfig = function (config) {
+    setConfig.call(this, config);
+    const fixed = gamingStatusHasFixedRows(config);
+    this.style.height = fixed ? "100%" : "";
+    this.style.overflow = fixed ? "auto" : "";
+    // Some cards hide themselves this way when there's nothing to show.
+    if (fixed && !this.style.display) this.style.display = "block";
+  };
 }
 
 gamingStatusDefine("gaming-status-card", GamingStatusCard);
