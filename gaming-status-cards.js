@@ -4280,13 +4280,6 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
           </label>
         </div>
 
-        <div id="details-selector" style="display: ${GAMING_STATUS_GAME_METRICS.includes(this._config.metric) ? 'block' : 'none'}">
-          <label>Game Details Artwork
-            <select id="details_artwork" .configValue="details_artwork">${gamingStatusDetailsOptionsHTML(this._config)}</select>
-            <span class="helper-text">${GAMING_STATUS_DETAILS_HELP}</span>
-          </label>
-        </div>
-
         <label>Items to Display (Rows)
           <input type="number" id="max_players" .configValue="max_players" value="${this._esc(this._config.max_players || '3')}" min="1" max="20">
         </label>
@@ -4349,7 +4342,6 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
             const isAllTime = GAMING_STATUS_ALL_TIME_METRICS.includes(value);
             windowSelector.style.display = isAllTime ? 'none' : 'block';
             this.shadowRoot.getElementById('tier-selector').style.display = value === 'achievements' ? 'block' : 'none';
-            this.shadowRoot.getElementById('details-selector').style.display = GAMING_STATUS_GAME_METRICS.includes(value) ? 'block' : 'none';
         }
 
         this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: this._config }, bubbles: true, composed: true }));
@@ -5380,12 +5372,6 @@ class GamingStatusRecentActivityEditor extends HTMLElement {
           <label><input type="checkbox" data-field="show_hover_description" ${this._config.show_hover_description !== false ? "checked" : ""}> Show Achievement Description on Hover</label>
           <div class="helper-text">Hovering the Achievement column shows its description text, when the platform provided one -- some entries (especially "secret" Steam achievements) have none.</div>
         </div>` : ""}
-        <hr>
-        <div>
-          <div class="section-title">Game Details Artwork</div>
-          <select id="details_artwork">${gamingStatusDetailsOptionsHTML(this._config)}</select>
-          <div class="helper-text">${GAMING_STATUS_DETAILS_HELP}</div>
-        </div>
       </div>
     `;
 
@@ -5395,11 +5381,6 @@ class GamingStatusRecentActivityEditor extends HTMLElement {
 
     this.shadowRoot.getElementById("title").addEventListener("change", (ev) => {
       this._config = { ...this._config, title: ev.target.value };
-      fireChanged();
-    });
-
-    this.shadowRoot.getElementById("details_artwork").addEventListener("change", (ev) => {
-      this._config = { ...this._config, details_artwork: ev.target.value };
       fireChanged();
     });
 
@@ -7687,13 +7668,6 @@ class GamingStatusCompletionTrackerEditor extends HTMLElement {
           <div class="helper-text">Comma-separated hex colors, e.g. #FFBE0B, #FB5607</div>
           <input type="text" id="custom_colors" value="${this._esc(this._config.custom_colors || "")}">
         </div>` : ""}` : ""}
-        ${displayMode !== "slideshow" ? `
-        <hr>
-        <div>
-          <div class="section-title">Game Details Artwork</div>
-          <select id="details_artwork">${gamingStatusDetailsOptionsHTML(this._config)}</select>
-          <div class="helper-text">${GAMING_STATUS_DETAILS_HELP}</div>
-        </div>` : ""}
       </div>
     `;
 
@@ -7710,14 +7684,6 @@ class GamingStatusCompletionTrackerEditor extends HTMLElement {
       this._config = { ...this._config, single_entity: ev.target.value };
       fireChanged();
     });
-
-    const detailsArtwork = this.shadowRoot.getElementById("details_artwork");
-    if (detailsArtwork) {
-      detailsArtwork.addEventListener("change", (ev) => {
-        this._config = { ...this._config, details_artwork: ev.target.value };
-        fireChanged();
-      });
-    }
 
     this.shadowRoot.querySelectorAll('input[name="filter"]').forEach((radio) => {
       radio.addEventListener("change", (ev) => {
@@ -8932,12 +8898,6 @@ class GamingStatusLibraryEditor extends HTMLElement {
             <label><input type="checkbox" data-field="show_field_counts" ${this._config.show_field_counts !== false ? "checked" : ""}> Achievement/Trophy Counts</label>
           </div>
         </div>
-        <hr>
-        <div>
-          <div class="section-title">Game Details Artwork</div>
-          <select id="details_artwork">${gamingStatusDetailsOptionsHTML(this._config)}</select>
-          <div class="helper-text">${GAMING_STATUS_DETAILS_HELP}</div>
-        </div>
       </div>
     `;
 
@@ -8962,11 +8922,6 @@ class GamingStatusLibraryEditor extends HTMLElement {
 
     this.shadowRoot.getElementById("sort_by").addEventListener("change", (ev) => {
       this._config = { ...this._config, sort_by: ev.target.value };
-      fireChanged();
-    });
-
-    this.shadowRoot.getElementById("details_artwork").addEventListener("change", (ev) => {
-      this._config = { ...this._config, details_artwork: ev.target.value };
       fireChanged();
     });
 
@@ -10921,20 +10876,8 @@ class GamingStatusParentalControlsEditor extends HTMLElement {
 // and Library cards opens what's saved about it. The integration answers
 // from what it already has, so opening it never asks a store for anything.
 
-const GAMING_STATUS_DETAILS_ARTWORK = [["cover", "Cover Art"], ["logo", "Logo Art"], ["none", "None"]];
-const GAMING_STATUS_DETAILS_HELP = "Select a game on the card to see its play history. This is the artwork shown there. If a game doesn't have it, the other kind is used.";
 // How many achievements are listed before Show All.
 const GAMING_STATUS_DETAILS_UNLOCKS = 10;
-
-function gamingStatusDetailsArtwork(config) {
-  return GAMING_STATUS_DETAILS_ARTWORK.some(([key]) => key === config.details_artwork) ? config.details_artwork : "cover";
-}
-
-function gamingStatusDetailsOptionsHTML(config) {
-  const current = gamingStatusDetailsArtwork(config);
-  return GAMING_STATUS_DETAILS_ARTWORK
-    .map(([key, label]) => `<option value="${key}" ${current === key ? "selected" : ""}>${label}</option>`).join("");
-}
 
 // The attributes that make an element open a game's details, or "" where
 // there are none to show: on the public page, and for friends' players,
@@ -11074,9 +11017,6 @@ const GAMING_STATUS_DETAILS_CSS = `
   .head img { display: block; }
   .cover { flex: 0 0 auto; }
   .cover img { width: 96px; max-height: 144px; object-fit: contain; border-radius: 4px; }
-  /* Logos are often white with nothing behind them. */
-  .logo { background: #1c1c1e; margin: -20px -20px 16px; padding: 24px 56px; }
-  .logo img { display: block; margin: auto; max-width: 100%; height: 96px; object-fit: contain; }
   .who { min-width: 0; flex: 1; }
   h2 { margin: 0 0 4px; font-size: 20px; font-weight: 500; line-height: 1.25; overflow-wrap: anywhere; }
   h3 { margin: 20px 0 8px; font-size: 14px; font-weight: 600; }
@@ -11114,32 +11054,18 @@ const GAMING_STATUS_DETAILS_CSS = `
   .all { margin-top: 8px; padding: 8px 14px; font: inherit; cursor: pointer; border: 1px solid var(--divider-color, #ccc); border-radius: 4px; background: transparent; color: inherit; }
   .tip { position: fixed; z-index: 2; display: none; pointer-events: none; padding: 5px 9px; border-radius: 4px; font-size: 12px; white-space: nowrap; background: rgba(20, 20, 20, 0.92); color: #fff; }`;
 
-// The first of these addresses that loads, in a box of its kind.
-function gamingStatusDetailsShowArt(dialog, data, wanted) {
-  const cover = dialog.querySelector(".cover"), logo = dialog.querySelector(".logo");
-  cover.hidden = logo.hidden = true;
+// The game's cover, or nothing if it has none or it doesn't load.
+function gamingStatusDetailsShowCover(dialog, data) {
+  const cover = dialog.querySelector(".cover");
+  const url = gamingStatusArtUrl(data.cover_art);
+  cover.hidden = !url;
   cover.replaceChildren();
-  logo.replaceChildren();
-  if (wanted === "none") return;
-  const kinds = wanted === "logo" ? ["logo", "cover"] : ["cover", "logo"];
-  const tryNext = () => {
-    const kind = kinds.shift();
-    if (!kind) return;
-    const url = gamingStatusArtUrl(data[`${kind}_art`]);
-    if (!url) return tryNext();
-    const box = kind === "logo" ? logo : cover;
-    const img = document.createElement("img");
-    img.alt = "";
-    img.addEventListener("error", () => {
-      box.hidden = true;
-      img.remove();
-      tryNext();
-    });
-    img.src = url;
-    box.append(img);
-    box.hidden = false;
-  };
-  tryNext();
+  if (!url) return;
+  const img = document.createElement("img");
+  img.alt = "";
+  img.addEventListener("error", () => { if (img.isConnected) cover.hidden = true; });
+  img.src = url;
+  cover.append(img);
 }
 
 function gamingStatusOpenDetails(card, game, entityIds) {
@@ -11155,7 +11081,7 @@ function gamingStatusOpenDetails(card, game, entityIds) {
     <dialog aria-labelledby="game">
       <button type="button" class="close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button>
       <div class="scroll">
-        <div class="logo" hidden></div>
+        
         <div class="head">
           <div class="cover" hidden></div>
           <div class="who">
@@ -11184,7 +11110,7 @@ function gamingStatusOpenDetails(card, game, entityIds) {
       body.style.opacity = "";
       root.querySelector("h2").textContent = data.game || game;
       root.querySelector(".now").hidden = !data.playing_now;
-      gamingStatusDetailsShowArt(dialog, data, gamingStatusDetailsArtwork(card.config));
+      gamingStatusDetailsShowCover(dialog, data);
       body.innerHTML = gamingStatusDetailsBodyHTML(data);
       const all = body.querySelector(".all");
       if (all) {

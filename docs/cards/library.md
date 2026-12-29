@@ -18,7 +18,6 @@ All of these are in the card's visual editor.
 * **Scroll After (Entries):** How many games show before the list scrolls instead of growing taller (default: 4, 1–50).
 * **Show Total:** Toggle a "`N` games" count above the list.
 * **Fields to Display:** Title, Completion Percentage, and either **Trophy Counts** (PlayStation — four lines, one per tier: "Bronze: X / Y", etc.) or **Achievement Count** (Steam/Xbox — one "X / Y" line), whichever applies to the selected platform.
-* **Game Details Artwork:** The artwork in the pop-up that opens when you select a game: **Cover Art** (default), **Logo Art**, or **None**. See [Game Details](../features/game-details.md).
 
 ![The Library card's visual editor](../images/editor-library.png)
 
@@ -45,5 +44,4 @@ show_total: true # Set to false to hide the "N games" count above the list
 show_field_title: true
 show_field_percent: true
 show_field_counts: true # Trophy Counts (PlayStation) or Achievement Count (Steam/Xbox/Epic/Ubisoft/GOG), depending on the active tab
-details_artwork: cover # Artwork in the game details pop-up. Options: cover, logo, none
 ```
