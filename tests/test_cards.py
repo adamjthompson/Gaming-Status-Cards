@@ -303,9 +303,9 @@ true;
 @pytest.fixture
 def pop_up(page):
     """A Recent Activity card with one of Maya's sessions of Hades."""
-    # Only the logo loads.
+    # Only the cover loads.
     page.route(
-        "**/hades_logo.png",
+        "**/hades_grid.png",
         lambda route: route.fulfill(
             content_type="image/svg+xml",
             body='<svg xmlns="http://www.w3.org/2000/svg" width="90" height="30"/>',
@@ -393,28 +393,71 @@ def test_details_work_from_the_keyboard(pop_up):
 
 
 @pytest.mark.parametrize(
-    ("setting", "logo_loads", "shown"),
+    ("config", "cover", "shown"),
     [
-        # The cover doesn't load, so the logo takes its place.
-        ({}, True, "logo"),
-        ({"details_artwork": "logo"}, True, "logo"),
-        ({"details_artwork": "none"}, True, None),
-        ({"details_artwork": "logo"}, False, None),
+        ({}, "/local/gaming_status_cache/hades_grid.png", 1),
+        # A choice saved by an earlier version makes no difference.
+        ({"details_artwork": "logo"}, "/local/gaming_status_cache/hades_grid.png", 1),
+        ({"details_artwork": "none"}, "/local/gaming_status_cache/hades_grid.png", 1),
+        # Without a cover there's no picture, even with a logo.
+        ({}, "/local/gaming_status_cache/missing.png", 0),
+        ({}, None, 0),
     ],
 )
-def test_details_artwork(pop_up, setting, logo_loads, shown):
+def test_details_show_only_the_cover(pop_up, config, cover, shown):
     page = pop_up
-    page.evaluate("(config) => show(config)", setting)
-    if not logo_loads:
-        page.evaluate("answer.logo_art = null")
+    page.evaluate(
+        "([config, cover]) => { show(config); answer.cover_art = cover; }",
+        [config, cover],
+    )
     page.get_by_role("button", name="Hades").click()
     page.get_by_text("Longest session").wait_for()
     page.evaluate("settle(150)")
-    kinds = page.evaluate(
-        """[...details(card).querySelectorAll('.cover, .logo')]
-          .filter((el) => !el.hidden).map((el) => el.className)"""
+    pictures = page.evaluate(
+        """[...details(card).querySelectorAll('img')]
+          .filter((img) => !img.closest('.unlocks') && img.getClientRects().length)
+          .map((img) => img.getAttribute('src'))"""
     )
-    assert kinds == ([shown] if shown else [])
+    assert pictures == [cover] * shown
+
+
+@pytest.mark.parametrize(
+    "card", ["leaderboard", "recent-activity", "completion-tracker", "library"]
+)
+def test_editors_have_no_details_artwork(page, card):
+    text = page.evaluate(
+        """(card) => {
+          player("Maya");
+          const editor = document.createElement(`gaming-status-${card}-editor`);
+          editor.setConfig({ type: `custom:gaming-status-${card}-card`, metric: "game_hours" });
+          editor.hass = hass;
+          document.body.append(editor);
+          return editor.shadowRoot.textContent;
+        }""",
+        card,
+    )
+    assert "Title" in text
+    assert "Game Details" not in text
+
+
+def test_leaderboard_editor_changes_the_metric(page):
+    metric = page.evaluate(
+        """() => {
+          player("Maya");
+          const editor = document.createElement("gaming-status-leaderboard-editor");
+          let saved;
+          editor.addEventListener("config-changed", (ev) => { saved = ev.detail.config; });
+          editor.setConfig({ type: "custom:gaming-status-leaderboard-card", metric: "hours" });
+          editor.hass = hass;
+          document.body.append(editor);
+          const metric = editor.shadowRoot.getElementById("metric");
+          metric.value = "game_hours";
+          metric.dispatchEvent(new Event("change", { bubbles: true }));
+          metric.dispatchEvent(new Event("input", { bubbles: true }));
+          return saved.metric;
+        }"""
+    )
+    assert metric == "game_hours"
 
 
 @pytest.mark.parametrize(
@@ -734,19 +777,32 @@ def test_parental_adding_time_shows_at_once_and_sends_one_change(parental):
     ]
 
 
-def test_parental_refused_change_is_undone_and_explained(parental):
+@pytest.mark.parametrize(
+    ("error", "explained"),
+    [
+        # What Home Assistant sends when the integration refuses someone.
+        (
+            {"code": "unauthorized", "message": "Unauthorized"},
+            "Only an administrator can change this.",
+        ),
+        ({"message": "The limit is off."}, "The limit is off."),
+        ({}, "Home Assistant didn't accept the change."),
+    ],
+)
+def test_parental_refused_change_is_undone_and_explained(parental, error, explained):
     text = parental.evaluate(
-        """async () => {
+        """async (error) => {
           player("Juno", { total_daily_hours: 1 });
           rules("Juno");
-          hass.callService = async () => { throw new Error("Only administrators can do this."); };
+          hass.callService = async () => { throw error; };
           const card = parental({});
           pick(card, "+30m");
           await settle(500);
           return shown(card);
-        }"""
+        }""",
+        error,
     )
-    assert "Only administrators can do this." in text
+    assert explained in text
     assert "1h of 2h played" in text
 
 

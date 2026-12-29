@@ -15,13 +15,17 @@ Gaming Status keeps track and sends alerts. Neither it nor this card closes a ga
 * **Curfew:** when tonight's curfew starts, or that it's in force. It ends at 6:00 the next morning.
 * **Rating limit:** the highest rating allowed, or a warning while the player is in a game above it.
 
+Players are side by side where there's room, and stacked in a narrow column or on a phone.
+
+![The Parental Controls card in a narrow column, with the players stacked](../images/parental-controls-stacked.png){ width="396" }
+
 ## Changing the rules
 
 Select **Edit Rules** under a player to turn each rule on or off and change its settings. Screen time goes up or down in steps of 15 minutes. For other amounts, use the [settings on the player's device](https://adamjthompson.github.io/Gaming-Status/reference/device-settings/).
 
 After you turn a rule on, its settings take about 30 seconds to appear. The rating limit is offered only when native content ratings are turned on in Gaming Status.
 
-![The Parental Controls card for one player, with Edit Rules open](../images/parental-controls-rules.png)
+![The Parental Controls card for one player, with Edit Rules open](../images/parental-controls-rules.png){ width="500" }
 
 ## Options
 
@@ -34,6 +38,9 @@ These are in the card's visual editor.
     * **Administrators** (default) - everyone else sees the time and rules, without the controls.
     * **Everyone** - for a household that lets people who aren't administrators change the rules. Gaming Status refuses their changes unless its own settings allow them too.
     * **No One (Display Only)** - for example, for a tablet that children use.
+
+    ![The Parental Controls card without its controls, as someone who isn't an administrator sees it](../images/parental-controls-view-only.png)
+
 * **Add Time Buttons:** Up to five amounts in minutes, in steps of 5 (default: 15, 30, 60).
 * **Edit Rules Section:** **Collapsed** (default), **Expanded**, or **Hidden**.
 

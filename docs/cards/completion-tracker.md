@@ -27,7 +27,6 @@ All of these are in the card's visual editor.
 * **Time Per Slide** / **Transition Fade Time** *(Slideshow mode only):* Seconds each game's artwork is shown, and seconds spent crossfading into the next one.
 * **Scroll After (Entries)** *(Ranked List only):* How many rows show before the list scrolls instead of growing taller (default: 10, max: 50).
 * **Bar Color** *(Ranked List only):* **Platform Colors** (default — each bar tinted by that game's own platform: Steam blue, Xbox green, PlayStation blue), or the same named palettes (Vivid, Material, Muted, Soft) and Custom Colors option available on the Leaderboard/Weekly Activity/Platforms cards.
-* **Game Details Artwork** *(Grid/Ranked List only)*: The artwork in the pop-up that opens when you select a game: **Cover Art** (default), **Logo Art**, or **None**. See [Game Details](../features/game-details.md).
 
 In Grid mode, hovering an image shows a tooltip with the game's title (and platform, if more than one platform is selected) — matching the same tooltip style used elsewhere in this bundle. Slideshow mode shows artwork only, with no title or tooltip — a hover tooltip isn't technically possible there, since every slide occupies the same on-screen position and only differs by which one is currently faded in.
 
@@ -60,5 +59,4 @@ transition_time: 1 # Slideshow mode only. Crossfade duration in seconds
 scroll_after: 10 # List mode only. Number of rows before the list scrolls (editor: 1-50)
 color_palette: platform # List mode only. Options: platform (default, per-game platform color), vivid, material, muted, soft, custom
 custom_colors: "" # List mode only. Comma-separated hex colors (used when color_palette is 'custom')
-details_artwork: cover # Artwork in the game details pop-up. Options: cover, logo, none
 ```

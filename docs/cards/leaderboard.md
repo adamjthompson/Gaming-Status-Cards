@@ -47,7 +47,6 @@ All of these are in the card's visual editor.
 * **Custom Colors** *(Color Palette: Custom only)*: A comma-separated list of CSS colors (e.g., `#ffbe0b, rgb(251, 86, 7), blue`). Older configs that set `custom_colors` without a `color_palette` are treated as Custom automatically.
 * **Display Gamertags** *(player-ranking metrics only)*: Appends each player's real account name (gamertag) next to their name. Off by default; has no effect on the Top Games metrics, which rank games rather than players.
 * **Show Friends' Names:** Shows the friend's name after the friends icon on a friend's player. Off by default; has no effect on the Top Games metrics. See [Friends' Players](../features/friends-players.md).
-* **Game Details Artwork** *(metrics that show games)*: The artwork in the pop-up that opens when you select a game: **Cover Art** (default), **Logo Art**, or **None**. See [Game Details](../features/game-details.md).
 
 ![The Leaderboard card's visual editor](../images/editor-leaderboard.png)
 
@@ -72,5 +71,4 @@ color_palette: vivid # Options: vivid (default), material, muted, soft, custom
 custom_colors: " " # Comma-separated colors -- only used when color_palette is 'custom'
 show_gamertags: false # Append each player's real account name (gamertag) next to their name -- player-ranking metrics only
 show_friend_names: false # A friend's player (shared through Gaming Status Server) always has a small friends icon after their name; true also shows the friend's name
-details_artwork: cover # Artwork in the game details pop-up. Options: cover, logo, none
 ```
