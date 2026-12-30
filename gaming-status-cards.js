@@ -243,9 +243,10 @@ const GAMING_STATUS_TIERS = {
 };
 
 // Whether a window comes from the play history: everything but this week.
-// Achievements always do.
+// Achievements always do, and so does the number of sessions: the sensors
+// keep only the last 20, which can be less than a week's.
 function gamingStatusNeedsHistory(card, win) {
-  return gamingStatusShowsAchievements(card.config) || GAMING_STATUS_LONG_WINDOWS.includes(win) || gamingStatusBack(card) > 0;
+  return gamingStatusShowsAchievements(card.config) || card.config.metric === "sessions" || GAMING_STATUS_LONG_WINDOWS.includes(win) || gamingStatusBack(card) > 0;
 }
 
 function gamingStatusArrowsOn(card) {
@@ -406,6 +407,38 @@ function gamingStatusCardHistory(card, range, entityIds) {
     }, ttl - age);
   }
   return store;
+}
+
+// How many sessions the integration keeps in a sensor's recent_sessions.
+const GAMING_STATUS_MAX_RECENT_SESSIONS = 20;
+
+// A player's latest sessions, given their master sensor's ID. When its list is
+// full, each platform's own list can go back further, so a card that shows
+// only some platforms isn't left with too few.
+function gamingStatusPlayerSessions(hass, masterId) {
+  const listOf = (id) => hass.states[id]?.attributes.recent_sessions || [];
+  const sessions = listOf(masterId);
+  if (sessions.length < GAMING_STATUS_MAX_RECENT_SESSIONS || !masterId.endsWith("_master")) return sessions;
+  const found = new Map();
+  const siblings = Object.keys(GAMING_STATUS_PLATFORM_LABELS).map(p => masterId.replace(/_master$/, `_${p}`));
+  for (const s of [...sessions, ...siblings.flatMap(listOf)]) {
+    const key = `${s.start_time || `${s.date}|${s.game}`}|${s.platform}`;
+    if (!found.has(key)) found.set(key, s);
+  }
+  return [...found.values()];
+}
+
+// This week's play history for the players whose sensors can't list all of
+// this week's sessions, because their list is full and doesn't go back to the
+// start of the week. {} until the answer comes, or if there isn't one: cards
+// show what the list has.
+function gamingStatusFullWeek(card, entityIds, windowStart) {
+  const ids = entityIds.filter(id => {
+    const sessions = card._hass.states[id]?.attributes.recent_sessions;
+    return Array.isArray(sessions) && sessions.length >= GAMING_STATUS_MAX_RECENT_SESSIONS
+      && sessions.every(s => !(Date.parse(s.start_time || s.date || "") < windowStart));
+  }).sort();
+  return ids.length ? gamingStatusCardHistory(card, "week", ids).data?.players || {} : {};
 }
 
 // What to show instead of a chart while there's nothing to draw, or "".
@@ -1212,7 +1245,7 @@ const GAMING_STATUS_LIBRARY_ONLY_LABELS = { epic: "Epic Games", ubisoft: "Ubisof
 
 // Whether a Gaming Status Agent session's or unlock's platform label (its
 // launcher, e.g. "Epic") belongs to a library-only platform key ("epic").
-// Same rule as the List card's GSA_LAUNCHER_BADGES lookup.
+// Same rule as gamingStatusLauncherBadge.
 function gamingStatusLabelMatchesLauncher(label, key) {
   const lower = String(label || "").trim().toLowerCase();
   return lower === key || lower.startsWith(key + " ");
@@ -1308,6 +1341,114 @@ function gamingStatusResolvePlatformKey(label, rawKey) {
   const lower = String(label || "").toLowerCase();
   if (GAMING_STATUS_GSA_LABEL_ALIASES.some(a => lower.includes(a))) return "gsa";
   return Object.keys(GAMING_STATUS_PLATFORM_TINTS).find(k => lower.includes(k)) || null;
+}
+
+// Icon and color for each platform and launcher.
+const GAMING_STATUS_BADGES = {
+  "steam": { icon: "mdi:steam", color: "2, 173, 239" },
+  "xbox": { icon: "mdi:microsoft-xbox", color: "11, 124, 16" },
+  "playstation": { icon: "mdi:sony-playstation", color: "0, 48, 135" },
+  "nintendo": { icon: "mdi:nintendo-switch", color: "230, 0, 18" },
+  "playnite": { icon: "gaming-status:playnite", color: "255, 88, 51" },
+  "gsa": { icon: "mdi:gamepad-square", color: "100, 50, 100" },
+  "custom": { icon: "mdi:gamepad-square", color: "100, 50, 100" },
+  "discord": { icon: "gaming-status:discord", color: "88, 101, 242" },
+  // Gaming Status Agent launchers with a logo of their own. `fg` is the
+  // logo color where white wouldn't show on the badge color.
+  "epic": { icon: "gaming-status:epic", color: "15, 72, 64" },
+  "ubisoft": { icon: "gaming-status:ubisoft", color: "0, 112, 255" },
+  "battlenet": { icon: "gaming-status:battlenet", color: "20, 142, 255" },
+  "gog": { icon: "gaming-status:gog", color: "134, 50, 138" },
+  "riot": { icon: "gaming-status:riot", color: "235, 0, 41" },
+  "ea": { icon: "gaming-status:ea", color: "255, 71, 71" },
+  "amazongames": { icon: "gaming-status:amazongames", color: "255, 153, 0", fg: "black" },
+  "roblox": { icon: "gaming-status:roblox", color: "51, 95, 255" },
+  "rockstar": { icon: "gaming-status:rockstar", color: "252, 175, 23", fg: "black" },
+  "lutris": { icon: "gaming-status:lutris", color: "255, 153, 0", fg: "black" },
+  "retroarch": { icon: "gaming-status:retroarch", color: "45, 45, 45" },
+  "dolphin": { icon: "gaming-status:dolphin", color: "0, 130, 200" },
+  // Emulators with no logo that's free to use share a classic controller.
+  "pcsx2": { icon: "mdi:controller-classic", color: "40, 78, 161" },
+  "rpcs3": { icon: "mdi:controller-classic", color: "0, 104, 189" },
+  "duckstation": { icon: "mdi:controller-classic", color: "255, 200, 30", fg: "black" },
+  "ppsspp": { icon: "mdi:controller-classic", color: "22, 96, 165" },
+  "cemu": { icon: "mdi:controller-classic", color: "0, 150, 200" },
+  "xemu": { icon: "mdi:controller-classic", color: "60, 140, 50" },
+  "xenia": { icon: "mdi:controller-classic", color: "80, 130, 30" },
+  "melonds": { icon: "mdi:controller-classic", color: "190, 60, 60" },
+  "mgba": { icon: "mdi:controller-classic", color: "95, 70, 165" },
+  "azahar": { icon: "mdi:controller-classic", color: "200, 90, 30" },
+  "flycast": { icon: "mdi:controller-classic", color: "225, 105, 20" },
+  "vita3k": { icon: "mdi:controller-classic", color: "50, 90, 130" },
+  "shadps4": { icon: "mdi:controller-classic", color: "70, 70, 90" },
+  "minecraft": { icon: "mdi:minecraft", color: "91, 135, 49" }
+};
+// An Agent session's active_platform is its launcher label (lowercased
+// here); these launchers have a badge of their own.
+const GAMING_STATUS_LAUNCHER_BADGES = {
+  "epic": "epic",
+  "ubisoft": "ubisoft",
+  "battle.net": "battlenet",
+  "gog": "gog",
+  "riot games": "riot",
+  "ea": "ea",
+  "amazon games": "amazongames",
+  "roblox": "roblox",
+  "rockstar games": "rockstar",
+  "lutris": "lutris",
+  "retroarch": "retroarch",
+  "minecraft": "minecraft",
+  ...Object.fromEntries(["dolphin", "pcsx2", "rpcs3", "duckstation", "ppsspp", "cemu", "xemu", "xenia",
+    "melonds", "mgba", "azahar", "flycast", "vita3k", "shadps4"].map(name => [name, name])),
+};
+const GAMING_STATUS_LAUNCHER_KEYS = Object.values(GAMING_STATUS_LAUNCHER_BADGES);
+
+// The launcher an Agent label belongs to, as a GAMING_STATUS_LAUNCHER_BADGES
+// name, or undefined if it has no badge of its own.
+function gamingStatusLauncherBadge(label) {
+  return Object.keys(GAMING_STATUS_LAUNCHER_BADGES).find(name => gamingStatusLabelMatchesLauncher(label, name));
+}
+
+// One key for a PC launcher, however it's written: "Epic" and "Epic Games"
+// are the same one.
+function gamingStatusLauncherKey(label) {
+  const name = String(label || "").trim().toLowerCase();
+  if (GAMING_STATUS_GSA_LABEL_ALIASES.includes(name)) return "gsa";
+  return GAMING_STATUS_LAUNCHER_BADGES[gamingStatusLauncherBadge(name)] || name;
+}
+
+function gamingStatusLauncherName(label) {
+  const key = gamingStatusLauncherKey(label);
+  return GAMING_STATUS_LIBRARY_ONLY_LABELS[key] || GAMING_STATUS_PLATFORM_LABELS[key] || String(label).trim();
+}
+
+// Map of {key: name} for launcher labels, without the consoles, which the
+// Platforms card always shows on their own.
+function gamingStatusLauncherMap(labels) {
+  const found = new Map();
+  for (const label of labels) {
+    const key = gamingStatusLauncherKey(label);
+    if (key && !found.has(key) && gamingStatusPlatformBucket(label) === "PC") found.set(key, gamingStatusLauncherName(label));
+  }
+  return found;
+}
+
+// The launchers a Platforms card shows apart from the rest of PC. In YAML,
+// they can be a list or comma-separated.
+function gamingStatusCardLaunchers(config) {
+  const raw = config.launchers;
+  return gamingStatusLauncherMap(Array.isArray(raw) ? raw : String(raw || "").split(","));
+}
+
+// The PC launchers these players have, from their sensors. Time from an
+// unknown launcher ("GSA") isn't one.
+function gamingStatusSeenLaunchers(hass) {
+  const labels = [...(gamingStatusGetAvailablePlatforms(hass) || []), ...gamingStatusGetStores(hass)];
+  for (const [id, state] of Object.entries(hass.states)) {
+    if (!id.startsWith("sensor.gaming_status_") || !Array.isArray(state.attributes.recent_sessions)) continue;
+    for (const session of state.attributes.recent_sessions) labels.push(session.platform);
+  }
+  return labels;
 }
 
 // Returns the Set of platform keys that currently have at least one real
@@ -1626,65 +1767,6 @@ class GamingStatusCard extends HTMLElement {
       // If missing (because it's a direct platform sensor), scan the entity_id itself!
       const platform = (entity.attributes.active_platform || entity.entity_id || this.config.mode || "").toLowerCase();
 
-      const platformMap = {
-        "steam": { icon: "mdi:steam", color: "2, 173, 239" },
-        "xbox": { icon: "mdi:microsoft-xbox", color: "11, 124, 16" },
-        "playstation": { icon: "mdi:sony-playstation", color: "0, 48, 135" },
-        "nintendo": { icon: "mdi:nintendo-switch", color: "230, 0, 18" },
-        "playnite": { icon: "gaming-status:playnite", color: "255, 88, 51" },
-        "gsa": { icon: "mdi:gamepad-square", color: "100, 50, 100" },
-        "custom": { icon: "mdi:gamepad-square", color: "100, 50, 100" },
-        "discord": { icon: "gaming-status:discord", color: "88, 101, 242" },
-        // Gaming Status Agent launchers with a logo of their own. `fg` is the
-        // logo color where white wouldn't show on the badge color.
-        "epic": { icon: "gaming-status:epic", color: "15, 72, 64" },
-        "ubisoft": { icon: "gaming-status:ubisoft", color: "0, 112, 255" },
-        "battlenet": { icon: "gaming-status:battlenet", color: "20, 142, 255" },
-        "gog": { icon: "gaming-status:gog", color: "134, 50, 138" },
-        "riot": { icon: "gaming-status:riot", color: "235, 0, 41" },
-        "ea": { icon: "gaming-status:ea", color: "255, 71, 71" },
-        "amazongames": { icon: "gaming-status:amazongames", color: "255, 153, 0", fg: "black" },
-        "roblox": { icon: "gaming-status:roblox", color: "51, 95, 255" },
-        "rockstar": { icon: "gaming-status:rockstar", color: "252, 175, 23", fg: "black" },
-        "lutris": { icon: "gaming-status:lutris", color: "255, 153, 0", fg: "black" },
-        "retroarch": { icon: "gaming-status:retroarch", color: "45, 45, 45" },
-        "dolphin": { icon: "gaming-status:dolphin", color: "0, 130, 200" },
-        // Emulators with no logo that's free to use share a classic controller.
-        "pcsx2": { icon: "mdi:controller-classic", color: "40, 78, 161" },
-        "rpcs3": { icon: "mdi:controller-classic", color: "0, 104, 189" },
-        "duckstation": { icon: "mdi:controller-classic", color: "255, 200, 30", fg: "black" },
-        "ppsspp": { icon: "mdi:controller-classic", color: "22, 96, 165" },
-        "cemu": { icon: "mdi:controller-classic", color: "0, 150, 200" },
-        "xemu": { icon: "mdi:controller-classic", color: "60, 140, 50" },
-        "xenia": { icon: "mdi:controller-classic", color: "80, 130, 30" },
-        "melonds": { icon: "mdi:controller-classic", color: "190, 60, 60" },
-        "mgba": { icon: "mdi:controller-classic", color: "95, 70, 165" },
-        "azahar": { icon: "mdi:controller-classic", color: "200, 90, 30" },
-        "flycast": { icon: "mdi:controller-classic", color: "225, 105, 20" },
-        "vita3k": { icon: "mdi:controller-classic", color: "50, 90, 130" },
-        "shadps4": { icon: "mdi:controller-classic", color: "70, 70, 90" },
-        "minecraft": { icon: "mdi:minecraft", color: "91, 135, 49" }
-      };
-      // An Agent session's active_platform is its launcher label (lowercased
-      // here); these launchers have a badge of their own.
-      const GSA_LAUNCHER_BADGES = {
-        "epic": "epic",
-        "ubisoft": "ubisoft",
-        "battle.net": "battlenet",
-        "gog": "gog",
-        "riot games": "riot",
-        "ea": "ea",
-        "amazon games": "amazongames",
-        "roblox": "roblox",
-        "rockstar games": "rockstar",
-        "lutris": "lutris",
-        "retroarch": "retroarch",
-        "minecraft": "minecraft",
-        ...Object.fromEntries(["dolphin", "pcsx2", "rpcs3", "duckstation", "ppsspp", "cemu", "xemu", "xenia",
-          "melonds", "mgba", "azahar", "flycast", "vita3k", "shadps4"].map(name => [name, name])),
-      };
-      const GSA_LAUNCHER_KEYS = Object.values(GSA_LAUNCHER_BADGES);
-
       let badgeIcon = "mdi:controller";
       let platformColor = "100, 50, 100";
       let badgeFgCSS = "white";
@@ -1696,21 +1778,21 @@ class GamingStatusCard extends HTMLElement {
       // labelled "Custom" (GSA Steam/Xbox games carry "steam"/"xbox" keys).
       const rawKey = entity.attributes.active_platform_key;
       const gsaLabel = rawKey === "gsa"
-        ? Object.keys(GSA_LAUNCHER_BADGES).find(label => platform === label || platform.startsWith(label + " "))
+        ? gamingStatusLauncherBadge(platform)
         : null;
-      const matchedKey = (gsaLabel ? GSA_LAUNCHER_BADGES[gsaLabel] : null)
+      const matchedKey = (gsaLabel ? GAMING_STATUS_LAUNCHER_BADGES[gsaLabel] : null)
         || (rawKey === "gsa" ? "gsa" : null)
         // Agent launchers only ever match through an Agent session (above):
         // matching them by substring could catch a player named e.g.
         // "epicfan" -- or, for "ea", almost anything ("steam").
-        || Object.keys(platformMap).find(key => !GSA_LAUNCHER_KEYS.includes(key) && platform.includes(key))
+        || Object.keys(GAMING_STATUS_BADGES).find(key => !GAMING_STATUS_LAUNCHER_KEYS.includes(key) && platform.includes(key))
         || (GAMING_STATUS_GSA_LABEL_ALIASES.some(a => platform.includes(a)) ? "gsa" : null)
-        || (platformMap[rawKey] ? rawKey : null);
+        || (GAMING_STATUS_BADGES[rawKey] ? rawKey : null);
       
       if (matchedKey) {
-        badgeIcon = platformMap[matchedKey].icon;
-        platformColor = platformMap[matchedKey].color;
-        badgeFgCSS = platformMap[matchedKey].fg || "white";
+        badgeIcon = GAMING_STATUS_BADGES[matchedKey].icon;
+        platformColor = GAMING_STATUS_BADGES[matchedKey].color;
+        badgeFgCSS = GAMING_STATUS_BADGES[matchedKey].fg || "white";
       }
 
       let platformColorCSS = `rgb(${platformColor})`;
@@ -3338,6 +3420,7 @@ class GamingStatusDonutCard extends HTMLElement {
       single_entity: "",
       selected_entities: "",
       manual_entities: "",
+      launchers: [],
       color_palette: "platform",
       custom_colors: "",
       entities_pattern: GAMING_STATUS_DEFAULT_ENTITIES_PATTERN,
@@ -3436,22 +3519,41 @@ class GamingStatusDonutCard extends HTMLElement {
     // the colors they always had. A palette with only three colors (such as
     // an older three-color Custom Colors list) would wrap Nintendo onto
     // Xbox's color, so it keeps Nintendo red there instead.
+    const separate = [...gamingStatusCardLaunchers(this.config)].map(([key, name], i) => ({
+      name,
+      key: `launcher:${key}`,
+      launcher: key,
+      color: palette && palette.length > 4 + i ? palette[4 + i]
+        : Object.hasOwn(GAMING_STATUS_BADGES, key) && key !== "custom" ? `rgb(${GAMING_STATUS_BADGES[key].color})`
+        : GAMING_STATUS_PALETTES.vivid.colors[i % GAMING_STATUS_PALETTES.vivid.colors.length],
+    }));
     const platforms = [
       { name: "Xbox",        key: "Xbox",        color: palette ? palette[0 % palette.length] : "rgb(11, 124, 16)"  },
       { name: "PlayStation", key: "PlayStation", color: palette ? palette[1 % palette.length] : "rgb(0, 48, 135)"   },
       { name: "Nintendo",    key: "Nintendo",    color: palette && palette.length > 3 ? palette[3] : "rgb(230, 0, 18)" },
+      ...separate,
       { name: "PC",          key: "PC",          color: palette ? palette[2 % palette.length] : "rgb(2, 173, 239)"  },
     ];
 
     const platformTotals = {};
     platforms.forEach(p => { platformTotals[p.key] = 0; });
+    // PC's total has every launcher's time until the end.
+    const addLauncher = (label, hours) => {
+      const key = `launcher:${gamingStatusLauncherKey(label)}`;
+      if (Object.hasOwn(platformTotals, key)) platformTotals[key] += hours;
+    };
 
+    const fullWeek = history ? {} : gamingStatusFullWeek(this, entityIds, windowStart);
     for (const entityId of entityIds) {
       const stateObj = this._hass.states[entityId];
       if (!stateObj) continue;
-      if (history) {
-        const split = history.players[entityId]?.platforms || {};
+      const week = fullWeek[entityId];
+      // An older Gaming Status doesn't say which launchers were used, but the
+      // sensor's list does.
+      if (history || (week && (week.launchers || !separate.length))) {
+        const { platforms: split = {}, launchers = {} } = (history ? history.players[entityId] : week) || {};
         for (const p of platforms) platformTotals[p.key] += (split[p.key] || 0) / 3600;
+        for (const [label, seconds] of Object.entries(launchers)) addLauncher(label, seconds / 3600);
         continue;
       }
       const attrs = stateObj.attributes;
@@ -3467,7 +3569,9 @@ class GamingStatusDonutCard extends HTMLElement {
           if (isNaN(ts) || ts < windowStart) continue;
           const hours = (parseInt(s.duration_seconds) || 0) / 3600;
           if (hours <= 0) continue;
-          platformTotals[gamingStatusPlatformBucket(s.platform)] += hours;
+          const bucket = gamingStatusPlatformBucket(s.platform);
+          platformTotals[bucket] += hours;
+          if (bucket === "PC") addLauncher(s.platform, hours);
         }
       } else {
         // Fallback for entities without a session log: split the weekly total.
@@ -3482,7 +3586,19 @@ class GamingStatusDonutCard extends HTMLElement {
 
     // Nintendo only appears once there's Nintendo time in the window, so the
     // chart and legend of anyone not using Nintendo stay as they were.
-    const shown = platforms.filter(p => p.key !== "Nintendo" || platformTotals[p.key] > 0);
+    // The same goes for the launchers, and for what's left of PC beside them.
+    const split = separate.filter(p => platformTotals[p.key] > 0);
+    if (split.length) {
+      const rest = platformTotals.PC - split.reduce((sum, p) => sum + platformTotals[p.key], 0);
+      // Under a minute is only rounding.
+      platformTotals.PC = rest * 60 >= 1 ? rest : 0;
+      const pc = platforms.find(p => p.key === "PC");
+      pc.name = "Other PC";
+      // PC's usual color is Steam's.
+      if (!palette && split.some(p => p.launcher === "steam")) pc.color = GAMING_STATUS_CALENDAR_OTHER;
+    }
+    const optional = new Set(["Nintendo", ...separate.map(p => p.key), ...(split.length ? ["PC"] : [])]);
+    const shown = platforms.filter(p => !optional.has(p.key) || platformTotals[p.key] > 0);
     const grandTotal = shown.reduce((s, p) => s + platformTotals[p.key], 0);
     this._renderIfChanged(shown, platformTotals, grandTotal);
   }
@@ -3594,6 +3710,31 @@ class GamingStatusDonutEditor extends HTMLElement {
     return gamingStatusEscapeHTML(s);
   }
 
+  // The play history knows every launcher, but the sensors only recent ones.
+  async _loadLaunchers(playerEntities) {
+    if (this._savedLaunchers) return;
+    this._savedLaunchers = [];
+    try {
+      const { players } = await gamingStatusRequestHistory(this._hass, "all", false, 0, playerEntities.map(e => e.id), false, false);
+      this._savedLaunchers = Object.values(players || {}).flatMap(p => Object.keys(p.launchers || {}));
+    } catch (e) {
+      return; // An older Gaming Status. The sensors' launchers are still listed.
+    }
+    this._renderLaunchers();
+  }
+
+  _renderLaunchers() {
+    const el = this.shadowRoot.getElementById("launchers");
+    if (!el) return;
+    const chosen = gamingStatusCardLaunchers(this._config);
+    const found = gamingStatusLauncherMap([...chosen.values(), ...gamingStatusSeenLaunchers(this._hass), ...this._savedLaunchers]);
+    if (!chosen.has("gsa")) found.delete("gsa");
+    const names = [...found].sort((a, b) => a[1].localeCompare(b[1]));
+    el.innerHTML = names.length
+      ? names.map(([key, name]) => `<label><input type="checkbox" value="${this._esc(name)}" ${chosen.has(key) ? "checked" : ""}> ${this._esc(name)}</label>`).join("")
+      : `<span class="helper-text">No PC launchers found yet.</span>`;
+  }
+
   render() {
     if (!this._hass || !this._config) return;
 
@@ -3612,6 +3753,10 @@ class GamingStatusDonutEditor extends HTMLElement {
         label { display: flex; flex-direction: column; gap: 5px; font-weight: 600; }
         hr { border: 0; border-top: 1px solid var(--divider-color); margin: 0; }
         .helper-text { font-size: 12px; font-weight: normal; color: var(--secondary-text-color); margin-top: 2px; }
+        .section-title { font-weight: 600; }
+        #launchers { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
+        #launchers label { flex-direction: row; align-items: center; font-weight: normal; }
+        #launchers input { width: auto; margin: 0; }
       </style>
       <div class="container">
         <label>Card Title (Optional)
@@ -3657,6 +3802,12 @@ class GamingStatusDonutEditor extends HTMLElement {
           </label>
         </div>
         <hr>
+        <div>
+          <div class="section-title">PC Launchers to Show Separately</div>
+          <div class="helper-text">Each selected launcher gets its own part of the bar. The rest stay together as Other PC. Past a week, this needs Gaming Status 2026.12.17 or later.</div>
+          <div id="launchers" role="group" aria-label="PC Launchers to Show Separately"></div>
+        </div>
+        <hr>
         <label>Color Palette
           <select id="color_palette" .configValue="color_palette">
             <option value="platform" ${this._config.color_palette === "platform" || !this._config.color_palette ? "selected" : ""}>Platform Colors (Default)</option>
@@ -3666,7 +3817,7 @@ class GamingStatusDonutEditor extends HTMLElement {
         <div id="donut-custom-colors-wrap" style="display: ${this._config.color_palette === "custom" ? "block" : "none"}">
           <label>Custom Colors
             <input type="text" id="custom_colors" .configValue="custom_colors" value="${this._esc(this._config.custom_colors || "")}" placeholder="rgb(11,124,16), rgb(0,48,135), rgb(2,173,239)">
-            <span class="helper-text">Colors in order: Xbox, PlayStation, PC, and optionally Nintendo. Without a fourth color, Nintendo uses Nintendo red.</span>
+            <span class="helper-text">Colors in order: Xbox, PlayStation, PC, and optionally Nintendo. Without a fourth color, Nintendo uses Nintendo red. More colors go to the launchers above, in the order you selected them.</span>
           </label>
         </div>
         <hr>
@@ -3686,8 +3837,18 @@ class GamingStatusDonutEditor extends HTMLElement {
         </label>
       </div>`;
 
+    this._loadLaunchers(playerEntities);
+    this._renderLaunchers();
+    this.shadowRoot.getElementById("launchers").addEventListener("change", e => {
+      const key = gamingStatusLauncherKey(e.target.value);
+      const launchers = [...gamingStatusCardLaunchers(this._config)].filter(([k]) => k !== key).map(([, name]) => name);
+      if (e.target.checked) launchers.push(e.target.value);
+      this._config = { ...this._config, launchers };
+      this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: this._config }, bubbles: true, composed: true }));
+    });
+
     const BOOL_FIELDS_DONUT = ["show_window_picker", "show_period_arrows", "show_legend", "show_total"];
-    this.shadowRoot.querySelectorAll("input, select").forEach(el => {
+    this.shadowRoot.querySelectorAll("input:not([type=checkbox]), select").forEach(el => {
       el.addEventListener("change", e => {
         const field = e.target.getAttribute(".configValue");
         const value = BOOL_FIELDS_DONUT.includes(field) ? e.target.value !== "false" : e.target.value;
@@ -3709,8 +3870,16 @@ class GamingStatusDonutEditor extends HTMLElement {
 // ====================================================================
 
 // The metrics whose rows name a game, which opens its details.
-const GAMING_STATUS_GAME_METRICS = ["game_hours", "all_time_top_games", "steam_total_playtime", "longest"];
-const GAMING_STATUS_ALL_TIME_METRICS = ["all_time_hours", "all_time_sessions", "all_time_top_games", "steam_total_playtime"];
+const GAMING_STATUS_GAME_METRICS = ["game_hours", "steam_total_playtime", "longest"];
+// Metrics from before All Time was a time window, and what replaced them.
+const GAMING_STATUS_OLD_METRICS = { all_time_hours: "hours", all_time_sessions: "sessions", all_time_top_games: "game_hours" };
+
+// A Leaderboard's settings, with an old All-Time metric as the new one on All
+// Time. Those never had range buttons, so they still don't.
+function gamingStatusLeaderboardConfig(config) {
+  const metric = Object.hasOwn(GAMING_STATUS_OLD_METRICS, config.metric || "") ? GAMING_STATUS_OLD_METRICS[config.metric] : null;
+  return metric ? { ...gamingStatusWithWindow(config, "window", "all"), metric, show_window_picker: false } : config;
+}
 
 class GamingStatusLeaderboardCard extends HTMLElement {
   constructor() {
@@ -3739,6 +3908,7 @@ class GamingStatusLeaderboardCard extends HTMLElement {
 
   setConfig(config) {
     if (!config) throw new Error("Invalid configuration");
+    config = gamingStatusLeaderboardConfig(config);
     this.config = {
       title: config.title !== undefined ? config.title : "Gaming Leaderboard",
       metric: config.metric || "hours",
@@ -3961,8 +4131,8 @@ class GamingStatusLeaderboardCard extends HTMLElement {
 
     let entityIdsToProcess = gamingStatusLeaderboardEntityIds(this._hass, this.config);
 
-    // The All-Time metrics have no time window to pick.
-    const hasWindow = !GAMING_STATUS_ALL_TIME_METRICS.includes(this.config.metric);
+    // Steam's own playtime has no time window to pick.
+    const hasWindow = this.config.metric !== "steam_total_playtime";
     gamingStatusSyncPicker(this, this._titleEl, hasWindow && gamingStatusPickerOn(this.config));
 
     if (this.config.metric === "steam_total_playtime") {
@@ -3976,18 +4146,17 @@ class GamingStatusLeaderboardCard extends HTMLElement {
     const win = gamingStatusWindow(this);
     let metric = this.config.metric;
     let history = null;
-    if (hasWindow && win === "all" && metric === "hours") {
+    const lifetime = Object.keys(GAMING_STATUS_OLD_METRICS).find(key => GAMING_STATUS_OLD_METRICS[key] === metric);
+    if (win === "all" && lifetime) {
       // The sensors' own lifetime totals go back further than the play
-      // history, so these two use them.
-      metric = "all_time_hours";
-    } else if (hasWindow && win === "all" && metric === "game_hours") {
-      metric = "all_time_top_games";
-    } else if (hasWindow && gamingStatusNeedsHistory(this, win)) {
+      // history, so these use them.
+      metric = lifetime;
+    } else if (gamingStatusNeedsHistory(this, win)) {
       history = gamingStatusHistoryToDraw(this, win, [...entityIdsToProcess].sort(), this.content);
       if (!history) return;
       entityIdsToProcess = entityIdsToProcess.filter(id => history.players[id]);
     }
-    if (!history) gamingStatusSyncArrows(this, this.content, null, hasWindow);
+    if (!history) gamingStatusSyncArrows(this, this.content);
     // {game: seconds} over the window.
     const breakdownOf = (entityId) => {
       if (!history) return this._getPlayHistoryBreakdown(this._hass.states[entityId].attributes, isCal);
@@ -4008,6 +4177,8 @@ class GamingStatusLeaderboardCard extends HTMLElement {
     const getLongest = (attrs) => isCal
       ? (attrs.calendar_longest_session || attrs.total_longest_session || attrs.longest_session || "None")
       : (attrs.rolling_longest_session || attrs.longest_session || "None");
+
+    const fullWeek = metric === "longest" && !history ? gamingStatusFullWeek(this, entityIdsToProcess, windowStart) : {};
 
     if (metric === "game_hours" || metric === "all_time_top_games") {
       // "Top Games" style metrics: aggregate across whatever entities the
@@ -4077,10 +4248,10 @@ class GamingStatusLeaderboardCard extends HTMLElement {
           finalData.push({ name: friendlyName, gamertag, value: count, displayValue: count.toLocaleString() });
         }
         else if (metric === "longest") {
-          const saved = history && history.players[entityId].longest;
-          const longest = history
-            ? { mins: saved ? Math.floor(saved.seconds / 60) : 0, game: saved ? saved.game : "" }
-            : this._windowLongestMinutes(stateObj.attributes, windowStart);
+          const saved = (history ? history.players : fullWeek)[entityId]?.longest;
+          const fromHistory = { mins: saved ? Math.floor(saved.seconds / 60) : 0, game: saved ? saved.game : "" };
+          let longest = history ? fromHistory : this._windowLongestMinutes(stateObj.attributes, windowStart);
+          if (longest && fromHistory.mins > longest.mins) longest = fromHistory;
           if (longest !== null) {
             // Session-log based: correctly reads 0 when nobody has played in the
             // window (e.g. Calendar on a Sunday morning) instead of surfacing a
@@ -4098,9 +4269,9 @@ class GamingStatusLeaderboardCard extends HTMLElement {
           const hours = parseFloat(stateObj.attributes.all_time_total_hours) || 0;
           finalData.push({ name: friendlyName, gamertag, value: hours, displayValue: `${hours}h` });
         }
-        else if (metric === "all_time_sessions") {
-          const count = parseInt(stateObj.attributes.all_time_session_count) || 0;
-          finalData.push({ name: friendlyName, gamertag, value: count, displayValue: `${count}` });
+        else if (metric === "sessions" || metric === "all_time_sessions") {
+          const count = history ? history.players[entityId].sessions || 0 : parseInt(stateObj.attributes.all_time_session_count) || 0;
+          finalData.push({ name: friendlyName, gamertag, value: count, displayValue: count.toLocaleString() });
         }
         const sharedFrom = gamingStatusSharedFrom(stateObj);
         for (let i = firstRow; i < finalData.length; i++) finalData[i].sharedFrom = sharedFrom;
@@ -4170,7 +4341,7 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
   }
-  setConfig(config) { this._config = config; this.render(); }
+  setConfig(config) { this._config = gamingStatusLeaderboardConfig(config); this.render(); }
   
   set hass(hass) {
     const firstLoad = !this._hass;
@@ -4194,7 +4365,7 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
     const entityOptions = gamingStatusPlayerOptionsHTML(playerEntities, this._config.single_entity, (s) => this._esc(s));
 
     const colorPalette = gamingStatusNormalizePalette(this._config);
-    const isAllTimeMetric = GAMING_STATUS_ALL_TIME_METRICS.includes(this._config.metric);
+    const hasWindow = this._config.metric !== "steam_total_playtime";
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -4216,11 +4387,9 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
             <option value="hours" ${this._config.metric === 'hours' ? 'selected' : ''}>Top Players: Most Played Hours</option>
             <option value="longest" ${this._config.metric === 'longest' ? 'selected' : ''}>Top Players: Longest Gaming Session</option>
             <option value="games" ${this._config.metric === 'games' ? 'selected' : ''}>Top Players: Most Different Games Played</option>
+            <option value="sessions" ${this._config.metric === 'sessions' ? 'selected' : ''}>Top Players: Most Gaming Sessions</option>
             <option value="achievements" ${this._config.metric === 'achievements' ? 'selected' : ''}>Top Players: Achievements</option>
-            <option value="game_hours" ${this._config.metric === 'game_hours' ? 'selected' : ''}>Top Games: Hours Per Game (Aggregate)</option>
-            <option value="all_time_hours" ${this._config.metric === 'all_time_hours' ? 'selected' : ''}>Top Players: All-Time Total Hours</option>
-            <option value="all_time_sessions" ${this._config.metric === 'all_time_sessions' ? 'selected' : ''}>Top Players: All-Time Session Count</option>
-            <option value="all_time_top_games" ${this._config.metric === 'all_time_top_games' ? 'selected' : ''}>Top Games: All-Time Hours Per Game (Aggregate)</option>
+            <option value="game_hours" ${this._config.metric === 'game_hours' ? 'selected' : ''}>Top Games: Hours Per Game</option>
             <option value="steam_total_playtime" ${this._config.metric === 'steam_total_playtime' ? 'selected' : ''}>Steam Games: Total Playtime</option>
           </select>
         </label>
@@ -4235,7 +4404,7 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
           </label>
         </div>
 
-        <div id="window-selector" style="display: ${isAllTimeMetric ? 'none' : 'block'}">
+        <div id="window-selector" style="display: ${hasWindow ? 'block' : 'none'}">
           <label>Time Window
             <select id="window" .configValue="window">
               ${gamingStatusWindowOptionsHTML(this._config)}
@@ -4339,8 +4508,7 @@ class GamingStatusLeaderboardEditor extends HTMLElement {
         }
 
         if (field === 'metric') {
-            const isAllTime = GAMING_STATUS_ALL_TIME_METRICS.includes(value);
-            windowSelector.style.display = isAllTime ? 'none' : 'block';
+            windowSelector.style.display = value === 'steam_total_playtime' ? 'none' : 'block';
             this.shadowRoot.getElementById('tier-selector').style.display = value === 'achievements' ? 'block' : 'none';
         }
 
@@ -4567,7 +4735,7 @@ class GamingStatusRecentActivityCard extends HTMLElement {
       if (!stateObj) continue;
       const playerName = gamingStatusCleanPlayerName(stateObj.attributes.friendly_name || entityId);
       const avatar = stateObj.attributes.entity_picture || "";
-      const sessions = stateObj.attributes.recent_sessions || [];
+      const sessions = gamingStatusPlayerSessions(this._hass, entityId);
 
       for (const s of sessions) {
         const platformKey = gamingStatusResolvePlatformKey(s.platform, s.platform_key);
@@ -5619,7 +5787,10 @@ class GamingStatusGameManagementCard extends HTMLElement {
     this._selectedPlayerId = "";
     this._selectedPlatform = "";
     this._selectedGame = "";
-    this._selectedSessionStartTime = "";
+    this._chosen = new Set(); // sessions, as _sessionId names them
+    this._month = "";
+    this._saved = null; // what the play history has: see _loadSaved
+    this._sessions = null; // see _loadSessions
     this._newName = "";
     this._addGame = "";
     this._addStartTime = "";
@@ -5653,6 +5824,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
     if (!this.config) return;
 
     this._resolveTarget();
+    this._loadSaved();
 
     const stateObj = this._targetEntityId ? this._hass.states[this._targetEntityId] : null;
 
@@ -5742,6 +5914,113 @@ class GamingStatusGameManagementCard extends HTMLElement {
     this._targetEntityId = entityId;
   }
 
+  // Every game the play history has for the player, which goes back further
+  // than the sensors: {player, games}. It's null until the answer comes, and
+  // `games` is null if there isn't one, such as from an older Gaming Status.
+  // Then the card works from the sensors alone. Asked again when a session
+  // ends, or after a change (`force`).
+  async _loadSaved(force) {
+    const player = this._selectedPlayerId;
+    const recent = this._hass.states[player]?.attributes.recent_sessions || [];
+    const key = `${player}|${recent.map(s => s.start_time).join()}`;
+    if (!force && this._savedKey === key) return;
+    this._savedKey = key;
+    if (this._saved && this._saved.player !== player) this._saved = null;
+    if (!player) return;
+    const request = this._savedRequest = {};
+    let games = null;
+    try {
+      const answer = await this._hass.callWS({ type: "gaming_status/saved_games", entity_id: player });
+      if (Array.isArray(answer?.games)) games = answer.games;
+    } catch (e) { /* works from the sensors */ }
+    if (this._savedRequest !== request) return;
+    this._saved = { player, games };
+    this._loadSessions(force);
+    this._renderUnlessInUse();
+  }
+
+  // All of the selected game's saved sessions, newest first, in
+  // this._sessions.list. That's null while the first answer is on its way.
+  async _loadSessions(force) {
+    const game = this._selectedGame;
+    if (!this._saved?.games || !game || !["delete", "reassign"].includes(this._selectedAction)) return;
+    const { player } = this._saved;
+    const key = `${player}|${game}`;
+    const before = this._sessions?.key === key ? this._sessions : null;
+    if (!force && before && !before.failed && before.savedKey === this._savedKey) return;
+    const request = this._sessions = { key, savedKey: this._savedKey, list: before ? before.list : null };
+    try {
+      const answer = await this._hass.callWS({ type: "gaming_status/game_sessions", entity_id: player, game });
+      request.list = answer.sessions;
+    } catch (e) {
+      request.list = null;
+      request.failed = true;
+    }
+    // Another game or player may have been picked since.
+    if (this._sessions === request) this._renderUnlessInUse();
+  }
+
+  _sessionId(session) {
+    return `${session.platform}|${session.start_time}`;
+  }
+
+  // The selected game's sessions to choose from: {sessions} in the chosen
+  // month and the {months} there are, or a {message} instead. Months go back
+  // to this one last year, which keeps the list short enough to use. Without the
+  // play history, they're the ones in the sensor's own list.
+  _sessionChoices() {
+    if (!this._selectedGame) return { sessions: [], months: [] };
+    if (this._saved && !this._saved.games) {
+      const sessions = this._getSessionsForGame(this._targetEntityId, this._selectedGame)
+        .map(s => ({ platform: this._selectedPlatform, label: s.platform, start_time: s.start_time, seconds: s.duration_seconds }));
+      return { sessions, months: [] };
+    }
+    const found = this._sessions?.key === `${this._selectedPlayerId}|${this._selectedGame}` ? this._sessions : null;
+    if (found?.failed) return { sessions: [], months: [], message: "Couldn't load this game's sessions." };
+    if (!found?.list) return { sessions: [], months: [], message: "Loading\u2026" };
+    const byMonth = new Map();
+    const monthOf = (date, yearsAgo = 0) => {
+      const { y, m } = gamingStatusToday(this._hass, date);
+      return `${y - yearsAgo}-${String(m).padStart(2, "0")}`;
+    };
+    const oldest = monthOf(new Date(), 1);
+    for (const session of found.list) {
+      if (this._selectedPlatform && session.platform !== this._selectedPlatform) continue;
+      const month = monthOf(new Date(session.start_time));
+      if (month < oldest) continue;
+      if (!byMonth.has(month)) byMonth.set(month, []);
+      byMonth.get(month).push(session);
+    }
+    if (!byMonth.size) return { sessions: [], months: [], message: "No saved sessions of this game in the last year." };
+    const months = [...byMonth].map(([month, sessions]) => ({ month, count: sessions.length }));
+    if (!byMonth.has(this._month)) this._month = months[0].month;
+    return { sessions: byMonth.get(this._month), months };
+  }
+
+  _formatMonth(month) {
+    const [y, m] = month.split("-").map(Number);
+    return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  }
+
+  // Such as "Mon, Dec 28, 7:42 PM", in Home Assistant's time zone.
+  _formatStart(startTime) {
+    const date = new Date(startTime);
+    if (isNaN(date.getTime())) return "";
+    const options = { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+    if (gamingStatusToday(this._hass, date).y !== gamingStatusToday(this._hass).y) options.year = "numeric";
+    try {
+      return date.toLocaleString(undefined, { ...options, timeZone: gamingStatusTimeZone(this._hass) || undefined });
+    } catch (e) {
+      return date.toLocaleString(undefined, options); // a time zone this browser doesn't know
+    }
+  }
+
+  // The platform is only worth saying when every platform is listed.
+  _describeSession(session) {
+    const platform = this._selectedPlatform || !session.label ? "" : ` \u00b7 ${session.label}`;
+    return `${this._formatStart(session.start_time)} \u00b7 ${this._formatDuration(session.seconds)}${platform}`;
+  }
+
   // Unions games from recent_sessions + every day in play_history (not just a
   // recent window, since this is a picker, not a trend chart) and sums each
   // game's total seconds across all of play_history for the duration label.
@@ -5783,6 +6062,22 @@ class GamingStatusGameManagementCard extends HTMLElement {
       achievementCounts[a.game] = (achievementCounts[a.game] || 0) + 1;
     }
 
+    // Games from longer ago: every one in the play history, and the most
+    // played from before it began. A game already listed keeps its name, and
+    // shows the most time that's known for it.
+    const plain = (name) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "") || name;
+    const listed = new Map([...Object.keys(achievementCounts), ...Object.keys(totals)].map(name => [plain(name), name]));
+    const older = new Map();
+    for (const { game, platform, seconds } of this._saved?.games || []) {
+      if (!this._selectedPlatform || platform === this._selectedPlatform) older.set(game, (older.get(game) || 0) + seconds);
+    }
+    for (const [game, seconds] of [...older, ...(stateObj.attributes.all_time_top_games || []).map(g => [g.game, g.hours * 3600])]) {
+      if (!game || !(seconds > 0)) continue;
+      if (!listed.has(plain(game))) listed.set(plain(game), game);
+      const name = listed.get(plain(game));
+      totals[name] = Math.max(totals[name] || 0, seconds);
+    }
+
     const allGames = new Set([...Object.keys(totals), ...Object.keys(achievementCounts)]);
     return Array.from(allGames)
       .sort((a, b) => a.localeCompare(b))
@@ -5815,11 +6110,8 @@ class GamingStatusGameManagementCard extends HTMLElement {
     return options.filter(g => g.totalSeconds > 0);
   }
 
-  // Individual sessions for the selected game, still identifiable by their
-  // own start_time. Only sessions still present in recent_sessions (capped
-  // at MAX_RECENT_SESSIONS) qualify -- once a session ages out and gets
-  // folded into play_history's daily aggregate, its start_time is gone and
-  // it can no longer be targeted alone. A plain case-insensitive compare is
+  // The selected game's sessions in the sensor's own list, for a Gaming Status
+  // that can't list the whole play history (see _sessionChoices). A plain case-insensitive compare is
   // enough here (no cross-platform title-variant matching needed) since
   // these sessions come from the same entity's data the Game dropdown
   // itself was built from.
@@ -5840,14 +6132,6 @@ class GamingStatusGameManagementCard extends HTMLElement {
     if (h > 0 && m > 0) return `${h}h ${m}m`;
     if (h > 0) return `${h}h`;
     return `${m}m`;
-  }
-
-  // "YYYY-MM-DD" -> "M/D", for compact display in confirmation dialogs.
-  _formatDateMD(dateStr) {
-    const parts = (dateStr || "").split("-");
-    if (parts.length !== 3) return dateStr || "";
-    const [, m, d] = parts;
-    return `${parseInt(m, 10)}/${parseInt(d, 10)}`;
   }
 
   // rename_game/delete_game take a plain player NAME (they slugify it
@@ -5946,31 +6230,56 @@ class GamingStatusGameManagementCard extends HTMLElement {
     }
   }
 
-  async _handleDeleteSession() {
+  async _handleDeleteSessions() {
     const player = this._resolvePlayerName(this._selectedPlayerId);
-    if (!player || !this._selectedGame || !this._selectedSessionStartTime) return;
-    const session = this._getSessionsForGame(this._targetEntityId, this._selectedGame)
-      .find(s => s.start_time === this._selectedSessionStartTime);
-    const confirmed = await this._showConfirm("Are you sure you want to delete this session?", [
-      `Profile: ${player}`,
-      `Game: ${this._selectedGame}${session?.platform ? ` (${session.platform})` : ""}`,
-      session?.date ? `Date: ${this._formatDateMD(session.date)}` : null,
-      session?.duration_seconds != null ? `Duration: ${this._formatDuration(session.duration_seconds)}` : null,
-    ].filter(Boolean));
+    const game = this._selectedGame;
+    const sessions = this._sessionChoices().sessions.filter(s => this._chosen.has(this._sessionId(s)));
+    if (!player || !game || !sessions.length) return;
+    const several = !!this._saved?.games;
+    const count = sessions.length;
+    const listed = count > 6 ? sessions.slice(0, 5) : sessions;
+    const confirmed = await this._showConfirm(
+      count === 1 ? "Are you sure you want to delete this session?" : `Are you sure you want to delete these ${count} sessions?`,
+      [
+        `Profile: ${player}`,
+        `Game: ${game}`,
+        ...(count > 1 ? [`Total: ${this._formatDuration(sessions.reduce((sum, s) => sum + (Number(s.seconds) || 0), 0))}`] : []),
+        ...listed.map(s => this._describeSession(s)),
+        ...(count > listed.length ? [`and ${count - listed.length} more`] : []),
+      ]);
     if (!confirmed) return;
-    try {
-      await this._hass.callService("gaming_status", "delete_session", {
-        player,
-        ...(this._selectedPlatform ? { platform: this._selectedPlatform } : {}),
-        game: this._selectedGame,
-        start_time: this._selectedSessionStartTime,
-      });
-      this._setStatus(`Deleted that session of <strong>${gamingStatusEscapeHTML(this._selectedGame)}</strong>.`, "success");
-      this._selectedSessionStartTime = "";
-      this._refreshAfterAction();
-    } catch (err) {
-      this._setStatus(`Delete session failed: ${gamingStatusEscapeHTML(String(err?.message || err))}`, "error");
+    // One request for each platform, so a session that another platform
+    // recorded at the same moment isn't touched.
+    const platforms = new Map();
+    for (const s of sessions) platforms.set(s.platform, [...(platforms.get(s.platform) || []), s.start_time]);
+    const problems = [];
+    this._busy = true;
+    this.render();
+    for (const [platform, startTimes] of platforms) {
+      try {
+        await this._hass.callService("gaming_status", "delete_session", {
+          player,
+          ...(platform ? { platform } : {}),
+          game,
+          start_time: several ? startTimes : startTimes[0],
+        });
+        // They're gone, so they aren't offered while the list is asked for again.
+        if (this._sessions?.list) {
+          this._sessions.list = this._sessions.list.filter(s => s.platform !== platform || !startTimes.includes(s.start_time));
+        }
+      } catch (err) {
+        problems.push(String(err?.message || err));
+      }
     }
+    this._busy = false;
+    const name = `<strong>${gamingStatusEscapeHTML(game)}</strong>`;
+    if (problems.length) {
+      this._setStatus(`${count === 1 ? "Delete session failed" : "Not every session was deleted"}: ${gamingStatusEscapeHTML(problems.join(" "))}`, "error");
+    } else {
+      this._setStatus(count === 1 ? `Deleted that session of ${name}.` : `Deleted ${count} sessions of ${name}.`, "success");
+    }
+    this._chosen = new Set();
+    this._refreshAfterAction();
   }
 
   async _handleAddSession() {
@@ -6005,18 +6314,19 @@ class GamingStatusGameManagementCard extends HTMLElement {
   async _handleReassignSession() {
     const fromPlayer = this._resolvePlayerName(this._selectedPlayerId);
     const toPlayer = this._resolvePlayerName(this._reassignToPlayerId);
-    if (!fromPlayer || !this._selectedGame || !this._selectedSessionStartTime || !toPlayer || !this._reassignToPlatform) return;
+    const session = this._sessionChoices().sessions.find(s => this._chosen.has(this._sessionId(s)));
+    if (!fromPlayer || !this._selectedGame || !session || !toPlayer || !this._reassignToPlatform) return;
     try {
       await this._hass.callService("gaming_status", "reassign_session", {
         from_player: fromPlayer,
-        ...(this._selectedPlatform ? { from_platform: this._selectedPlatform } : {}),
+        ...(session.platform ? { from_platform: session.platform } : {}),
         game: this._selectedGame,
-        start_time: this._selectedSessionStartTime,
+        start_time: session.start_time,
         to_player: toPlayer,
         to_platform: this._reassignToPlatform,
       });
       this._setStatus(`Reassigned that session of <strong>${gamingStatusEscapeHTML(this._selectedGame)}</strong> to <strong>${gamingStatusEscapeHTML(toPlayer)}</strong>.`, "success");
-      this._selectedSessionStartTime = "";
+      this._chosen = new Set();
       this._reassignToPlayerId = "";
       this._reassignToPlatform = "";
       this._refreshAfterAction();
@@ -6044,7 +6354,10 @@ class GamingStatusGameManagementCard extends HTMLElement {
   // while a cycle was still running.
   _refreshAfterAction() {
     this.render();
-    this._refetchStates().then(() => this._renderUnlessInUse());
+    this._refetchStates().then(() => {
+      this._loadSaved(true);
+      this._renderUnlessInUse();
+    });
   }
 
   async _refetchStates() {
@@ -6059,20 +6372,6 @@ class GamingStatusGameManagementCard extends HTMLElement {
       // whatever hass we already have; a subsequent natural hass push, or a
       // manual reload, will still eventually pick up the change.
     }
-  }
-
-  _formatDate(dateStr) {
-    if (!dateStr) return "";
-    const d = new Date(`${dateStr}T12:00:00`);
-    if (isNaN(d.getTime())) return dateStr;
-    return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  }
-
-  _formatTime(startTime) {
-    if (!startTime) return "";
-    const d = new Date(startTime);
-    if (isNaN(d.getTime())) return "";
-    return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   }
 
   render() {
@@ -6097,7 +6396,12 @@ class GamingStatusGameManagementCard extends HTMLElement {
           #gm-rename-btn:not(:disabled):hover { opacity: 0.9; }
           #gm-delete-btn { background: var(--error-color, #db4437); color: #fff; }
           #gm-delete-btn:not(:disabled):hover { opacity: 0.9; }
-          #gm-delete-session-btn { background: var(--error-color, #db4437); color: #fff; }
+          #gm-delete-session-btn { width: auto; min-width: 140px; margin-left: auto; background: var(--error-color, #db4437); color: #fff; }
+          .gm-sessions { max-height: 260px; overflow-y: auto; border: 1px solid var(--divider-color); border-radius: 4px; }
+          .gm-field .gm-check { display: flex; align-items: center; gap: 10px; padding: 8px 10px; font-size: 14px; font-weight: 400; color: var(--primary-text-color); cursor: pointer; }
+          .gm-sessions .gm-check + .gm-check { border-top: 1px solid var(--divider-color); }
+          .gm-check input { flex-shrink: 0; width: 18px; height: 18px; margin: 0; accent-color: var(--primary-color); }
+          .gm-message { margin-bottom: 14px; font-size: 14px; font-style: italic; color: var(--secondary-text-color); }
           #gm-delete-session-btn:not(:disabled):hover { opacity: 0.9; }
           #gm-reassign-btn { background: var(--primary-color); color: var(--text-primary-color, #fff); }
           #gm-reassign-btn:not(:disabled):hover { opacity: 0.9; }
@@ -6201,15 +6505,26 @@ class GamingStatusGameManagementCard extends HTMLElement {
     const renameEnabled = !!(this._selectedGame && newNameTrimmed && newNameTrimmed !== this._selectedGame);
     const deleteEnabled = !!this._selectedGame;
 
-    // Only sessions still present in recent_sessions are individually
-    // addressable (see _getSessionsForGame) -- a game whose only remaining
-    // history has already aged into play_history's daily aggregate shows no
-    // section here at all, rather than an empty/broken one.
-    const sessionOptions = this._selectedGame ? this._getSessionsForGame(this._targetEntityId, this._selectedGame) : [];
-    const sessionSelectOptions = sessionOptions.map(s =>
-      `<option value="${escapeHTML(s.start_time || "")}" ${this._selectedSessionStartTime === s.start_time ? "selected" : ""}>${escapeHTML(this._formatDate(s.date))} ${escapeHTML(this._formatTime(s.start_time))} (${this._formatDuration(s.duration_seconds)})</option>`
-    ).join("");
-    const deleteSessionEnabled = !!this._selectedSessionStartTime;
+    const { sessions, months, message } = this._sessionChoices();
+    // Only what's listed can be chosen, so nothing out of sight is changed.
+    const listedIds = new Set(sessions.map(s => this._sessionId(s)));
+    this._chosen = new Set([...this._chosen].filter(id => listedIds.has(id)));
+    const severalSessions = !!this._saved?.games;
+    const monthHTML = months.length < 2 ? "" : `
+      <div class="gm-field">
+        <label for="gm-month">Month</label>
+        <select id="gm-month">
+          ${months.map(({ month, count }) => `<option value="${month}" ${this._month === month ? "selected" : ""}>${escapeHTML(this._formatMonth(month))} (${count})</option>`).join("")}
+        </select>
+      </div>`;
+    const messageHTML = message ? `<div class="gm-message">${escapeHTML(message)}</div>` : "";
+    const sessionSelectHTML = (label) => `
+          <label for="gm-session">${label}</label>
+          <select id="gm-session">
+            <option value="" ${!this._chosen.size ? "selected" : ""} disabled>Select a session…</option>
+            ${sessions.map(s => `<option value="${escapeHTML(this._sessionId(s))}" ${this._chosen.has(this._sessionId(s)) ? "selected" : ""}>${escapeHTML(this._describeSession(s))}</option>`).join("")}
+          </select>`;
+    const listKey = [this._selectedPlayerId, this._selectedPlatform, this._selectedGame, this._month].join("|");
 
     // Each action-specific section stays out of the DOM entirely (not just
     // disabled) unless its action is the one currently selected AND a game
@@ -6226,17 +6541,25 @@ class GamingStatusGameManagementCard extends HTMLElement {
       </div>`;
 
     const deleteHTML = (this._selectedAction !== "delete" || !this._selectedGame) ? "" : `
-      ${!sessionOptions.length ? "" : `
+      ${!sessions.length && !message ? "" : `
       <hr>
-      <div class="gm-action-row">
-        <div class="gm-field">
-          <label>Session to delete</label>
-          <select id="gm-session">
-            <option value="" ${!this._selectedSessionStartTime ? "selected" : ""} disabled>Select a session…</option>
-            ${sessionSelectOptions}
-          </select>
+      ${monthHTML}
+      ${messageHTML}`}
+      ${!sessions.length ? "" : severalSessions ? `
+      <div class="gm-field">
+        <label id="gm-sessions-label">Sessions to delete</label>
+        <label class="gm-check"><input type="checkbox" id="gm-select-all"> Select All</label>
+        <div class="gm-sessions" role="group" aria-labelledby="gm-sessions-label">
+          ${sessions.map(s => `<label class="gm-check"><input type="checkbox" value="${escapeHTML(this._sessionId(s))}" ${this._chosen.has(this._sessionId(s)) ? "checked" : ""}> <span>${escapeHTML(this._describeSession(s))}</span></label>`).join("")}
         </div>
-        <button id="gm-delete-session-btn" ${deleteSessionEnabled ? "" : "disabled"}>Delete Session</button>
+      </div>
+      <div class="gm-action-row" style="margin-bottom: 14px;">
+        <button id="gm-delete-session-btn"></button>
+      </div>` : `
+      <div class="gm-action-row">
+        <div class="gm-field">${sessionSelectHTML("Session to delete")}
+        </div>
+        <button id="gm-delete-session-btn"></button>
       </div>`}
       <hr>
       <div class="gm-action-row">
@@ -6254,18 +6577,12 @@ class GamingStatusGameManagementCard extends HTMLElement {
       .filter(key => this._hass.states[this._reassignToPlayerId.replace(/_master$/, `_${key}`)])
       .map(key => `<option value="${key}" ${this._reassignToPlatform === key ? "selected" : ""}>${GAMING_STATUS_PLATFORM_LABELS[key]}</option>`)
       .join("");
-    const reassignEnabled = !!(this._selectedSessionStartTime && this._reassignToPlayerId && this._reassignToPlatform);
+    const reassignEnabled = !!(this._chosen.size && this._reassignToPlayerId && this._reassignToPlatform);
 
-    const reassignHTML = (this._selectedAction !== "reassign" || !this._selectedGame || !sessionOptions.length) ? "" : `
+    const reassignHTML = (this._selectedAction !== "reassign" || !this._selectedGame || (!sessions.length && !message)) ? "" : !sessions.length ? `<hr>${messageHTML}` : `
       <hr>
-      <div class="gm-action-row">
-        <div class="gm-field">
-          <label>Session to reassign</label>
-          <select id="gm-session">
-            <option value="" ${!this._selectedSessionStartTime ? "selected" : ""} disabled>Select a session…</option>
-            ${sessionSelectOptions}
-          </select>
-        </div>
+      ${monthHTML}
+      <div class="gm-field">${sessionSelectHTML("Session to reassign")}
       </div>
       <div class="gm-action-row">
         <div class="gm-field">
@@ -6319,6 +6636,10 @@ class GamingStatusGameManagementCard extends HTMLElement {
         <button id="gm-add-session-btn" ${addSessionEnabled ? "" : "disabled"}>Add Session</button>
       </div>`;
 
+    const oldList = this.shadowRoot.querySelector(".gm-sessions");
+    const scrolled = oldList && this._listKey === listKey ? oldList.scrollTop : 0;
+    this._listKey = listKey;
+
     this._bodyEl.innerHTML = `
       ${actionFieldHTML}
       ${playerFieldHTML}
@@ -6338,18 +6659,21 @@ class GamingStatusGameManagementCard extends HTMLElement {
     `;
     this._statusEl = this.shadowRoot.getElementById("gm-status");
     this._renderStatus();
+    const newList = this.shadowRoot.querySelector(".gm-sessions");
+    if (newList) newList.scrollTop = scrolled;
 
     const actionSelect = this.shadowRoot.getElementById("gm-action");
     if (actionSelect) {
       actionSelect.addEventListener("change", (ev) => {
         this._selectedAction = ev.target.value;
         this._newName = "";
-        this._selectedSessionStartTime = "";
+        this._chosen = new Set();
         this._reassignToPlayerId = "";
         this._reassignToPlatform = "";
         this._addGame = "";
         this._addStartTime = "";
         this._addEndTime = "";
+        this._loadSessions();
         this.render();
       });
     }
@@ -6359,7 +6683,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
       playerSelect.addEventListener("change", (ev) => {
         this._selectedPlayerId = ev.target.value;
         this._selectedGame = "";
-        this._selectedSessionStartTime = "";
+        this._chosen = new Set();
         this._newName = "";
         this._addGame = "";
         this._addStartTime = "";
@@ -6367,6 +6691,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
         this._reassignToPlayerId = "";
         this._reassignToPlatform = "";
         this._resolveTarget();
+        this._loadSaved();
         this.render();
       });
     }
@@ -6374,7 +6699,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
     this.shadowRoot.getElementById("gm-platform").addEventListener("change", (ev) => {
       this._selectedPlatform = ev.target.value;
       this._selectedGame = "";
-      this._selectedSessionStartTime = "";
+      this._chosen = new Set();
       this._newName = "";
       this._addGame = "";
       this._addStartTime = "";
@@ -6389,10 +6714,21 @@ class GamingStatusGameManagementCard extends HTMLElement {
     if (gameSelect) {
       gameSelect.addEventListener("change", (ev) => {
         this._selectedGame = ev.target.value;
-        this._selectedSessionStartTime = "";
+        this._chosen = new Set();
         this._newName = "";
         this._reassignToPlayerId = "";
         this._reassignToPlatform = "";
+        this._month = "";
+        this._loadSessions();
+        this.render();
+      });
+    }
+
+    const monthSelect = this.shadowRoot.getElementById("gm-month");
+    if (monthSelect) {
+      monthSelect.addEventListener("change", (ev) => {
+        this._month = ev.target.value;
+        this._chosen = new Set();
         this.render();
       });
     }
@@ -6420,18 +6756,43 @@ class GamingStatusGameManagementCard extends HTMLElement {
     // the two is ever actually in the DOM at a time (they're mutually
     // exclusive action tabs), so each button lookup is guarded individually
     // rather than assumed to exist.
+    const deleteSessionBtn = this.shadowRoot.getElementById("gm-delete-session-btn");
+    const selectAll = this.shadowRoot.getElementById("gm-select-all");
+    // Without drawing again, which would move the list and lose the focus.
+    const showChosen = () => {
+      const count = this._chosen.size;
+      if (deleteSessionBtn) {
+        deleteSessionBtn.disabled = !count || !!this._busy;
+        deleteSessionBtn.textContent = this._busy ? "Deleting…" : count > 1 ? `Delete ${count} Sessions` : "Delete Session";
+      }
+      if (selectAll) {
+        selectAll.checked = count === sessions.length;
+        selectAll.indeterminate = count > 0 && count < sessions.length;
+      }
+      const reassignBtn = this.shadowRoot.getElementById("gm-reassign-btn");
+      if (reassignBtn) reassignBtn.disabled = !(count && this._reassignToPlayerId && this._reassignToPlatform);
+    };
+    showChosen();
     const sessionSelect = this.shadowRoot.getElementById("gm-session");
     if (sessionSelect) {
       sessionSelect.addEventListener("change", (ev) => {
-        this._selectedSessionStartTime = ev.target.value;
-        const deleteSessionBtnEl = this.shadowRoot.getElementById("gm-delete-session-btn");
-        if (deleteSessionBtnEl) deleteSessionBtnEl.disabled = !this._selectedSessionStartTime;
-        const reassignBtn = this.shadowRoot.getElementById("gm-reassign-btn");
-        if (reassignBtn) reassignBtn.disabled = !(this._selectedSessionStartTime && this._reassignToPlayerId && this._reassignToPlatform);
+        this._chosen = new Set([ev.target.value]);
+        showChosen();
       });
     }
-    const deleteSessionBtn = this.shadowRoot.getElementById("gm-delete-session-btn");
-    if (deleteSessionBtn) deleteSessionBtn.addEventListener("click", () => this._handleDeleteSession());
+    if (newList) {
+      newList.addEventListener("change", (ev) => {
+        if (ev.target.checked) this._chosen.add(ev.target.value);
+        else this._chosen.delete(ev.target.value);
+        showChosen();
+      });
+      selectAll.addEventListener("change", () => {
+        this._chosen = new Set(selectAll.checked ? listedIds : []);
+        for (const box of newList.querySelectorAll("input")) box.checked = selectAll.checked;
+        showChosen();
+      });
+    }
+    if (deleteSessionBtn) deleteSessionBtn.addEventListener("click", () => this._handleDeleteSessions());
 
     const reassignPlayerSelect = this.shadowRoot.getElementById("gm-reassign-player");
     if (reassignPlayerSelect) {
@@ -6446,7 +6807,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
       reassignPlatformSelect.addEventListener("change", (ev) => {
         this._reassignToPlatform = ev.target.value;
         const reassignBtn = this.shadowRoot.getElementById("gm-reassign-btn");
-        if (reassignBtn) reassignBtn.disabled = !(this._selectedSessionStartTime && this._reassignToPlayerId && this._reassignToPlatform);
+        if (reassignBtn) reassignBtn.disabled = !(this._chosen.size && this._reassignToPlayerId && this._reassignToPlatform);
       });
     }
     const reassignBtn = this.shadowRoot.getElementById("gm-reassign-btn");
@@ -9091,7 +9452,7 @@ class GamingStatusGamercardCard extends HTMLElement {
       gamingStatusSharedFrom(masterState),
       this.config.show_friend_names,
       masterState
-        ? (masterState.attributes.recent_sessions || [])
+        ? gamingStatusPlayerSessions(hass, playerId)
             .map((s) => s.start_time)
             .join(",")
         : "",
@@ -9260,7 +9621,7 @@ class GamingStatusGamercardCard extends HTMLElement {
     // _activity_ts, which comes from an independent library scan with no
     // ghost-awareness at all. Falls back to the _activity_ts sort above
     // whenever there's nothing usable to prefer instead.
-    const recentSessions = masterState ? (masterState.attributes.recent_sessions || []) : [];
+    const recentSessions = masterState ? gamingStatusPlayerSessions(this._hass, masterState.entity_id) : [];
     // An Agent session's platform label is its launcher ("Epic", "GOG",
     // "Ubisoft"), matched the same way as the unlocks above.
     const platformSessions = recentSessions.filter((s) => isAgentPlatform
@@ -9286,7 +9647,11 @@ class GamingStatusGamercardCard extends HTMLElement {
         .map((name) => gamesByTitle.get((name || "").trim().toLowerCase()))
         .filter(Boolean);
       if (matchedGames.length) {
-        selectedGames = matchedGames.slice(0, this.config.recent_games_count);
+        // Games from before the oldest session fill the rows that are left. A
+        // newer one would be in the sessions if this player really played it.
+        const oldest = Math.min(...sortedSessions.map((s) => Date.parse(s.start_time) || 0));
+        const older = sortedGames.filter((g) => Date.parse(g._activity_ts) < oldest && !matchedGames.includes(g));
+        selectedGames = [...matchedGames, ...older].slice(0, this.config.recent_games_count);
       }
     }
 
