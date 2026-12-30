@@ -15,7 +15,7 @@ A collection of beautiful, highly customizable dashboard cards designed specific
 | [List](cards/list.md) | Who's online and what they're playing, or what they last played |
 | [Slideshow](cards/slideshow.md) | Artwork of the games being played, one after another |
 | [Weekly Activity](cards/weekly-activity.md) | Hours or achievements over time, stacked by player, game, or platform |
-| [Platforms](cards/platforms.md) | How playtime splits between Xbox, PlayStation, PC, and Nintendo |
+| [Platforms](cards/platforms.md) | How playtime splits between Xbox, PlayStation, PC, Nintendo, and PC launchers |
 | [Leaderboard](cards/leaderboard.md) | Players or games ranked by hours, sessions, and more |
 | [Recent Activity](cards/recent-activity.md) | The latest play sessions or achievements, as a table or an icon grid |
 | [Game Management](cards/game-management.md) | Rename, delete, reassign, or add play history |

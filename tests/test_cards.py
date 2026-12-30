@@ -149,9 +149,8 @@ def test_typing_isnt_interrupted_while_someone_plays(page):
     # The first press on a button still works after leaving the field.
     page.locator("#gm-rename-btn").click()
     page.evaluate("settle()")
-    assert page.evaluate("calls[0]") == [
-        "rename_game",
-        {"player": "Maya", "old_name": "Hades", "new_name": "Hades II"},
+    assert page.evaluate("calls.filter(([type]) => type === 'rename_game')") == [
+        ["rename_game", {"player": "Maya", "old_name": "Hades", "new_name": "Hades II"}]
     ]
 
 
@@ -164,6 +163,292 @@ def test_the_card_catches_up_once_the_field_is_left(page):
         "card.shadowRoot.getElementById('gm-game').textContent.includes('Hades — 2h')"
     )
     assert page.locator("#gm-new-name").input_value() == "Hades I"
+
+
+# Maya's play history, as a Gaming Status that can list it answers. The sensor
+# only has the newest session. The clock is fixed, so "this year" stays 2026.
+SAVED_HISTORY = """() => {
+  const now = Date.parse("2026-12-20T17:00:00Z");
+  Date.now = () => now;
+  const RealDate = Date;
+  window.Date = class extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+  };
+  const session = (platform, label, start_time, minutes, game = "Hades") =>
+    ({ game, platform, label, start_time, seconds: minutes * 60 });
+  window.saved = [
+    session("xbox", "Xbox", "2026-12-19T01:00:00+00:00", 90),
+    session("steam", "Steam", "2026-12-18T01:00:00+00:00", 30),
+    session("xbox", "Xbox", "2026-12-18T01:00:00+00:00", 45),
+    // The evening of November 30 where Home Assistant is.
+    session("xbox", "Xbox", "2026-12-01T02:00:00+00:00", 60),
+    session("xbox", "Xbox", "2025-12-10T18:00:00+00:00", 20, "Celeste"),
+    session("xbox", "Xbox", "2025-11-30T18:00:00+00:00", 50, "Stray"),
+  ];
+  window.late = {};
+  window.fail = {};
+  hass.callWS = async (msg) => {
+    calls.push([msg.type, msg]);
+    if (msg.type === "get_states") return Object.values(hass.states);
+    if (late[msg.game]) await late[msg.game];
+    if (msg.type === "gaming_status/game_sessions") {
+      return { sessions: saved.filter((s) => s.game === msg.game) };
+    }
+    const games = {};
+    for (const { game, platform, seconds } of saved) {
+      const found = (games[game + platform] ??= { game, platform, seconds: 0, sessions: 0 });
+      found.seconds += seconds;
+      found.sessions++;
+    }
+    return { games: Object.values(games) };
+  };
+  hass.callService = async (domain, action, data) => {
+    calls.push([action, data]);
+    if (fail[data.platform]) throw new Error(fail[data.platform]);
+    if (action === "delete_session") {
+      window.saved = saved.filter((s) =>
+        !(s.platform === data.platform && data.start_time.includes(s.start_time)));
+    }
+  };
+  window.play = (seconds) => {
+    const recent = { play_history: { "2026-12-18": { Hades: seconds } }, recent_sessions: [
+      { game: "Hades", platform: "Xbox", platform_key: "xbox", date: "2026-12-18",
+        start_time: "2026-12-19T01:00:00+00:00", duration_seconds: 5400 }] };
+    player("Maya", recent);
+    setState("sensor.gaming_status_maya_xbox", { secondary: "", ...recent });
+    setState("sensor.gaming_status_maya_steam", { secondary: "" });
+  };
+  play(5400);
+  window.card = addCard("gaming-status-game-management-card", {});
+}"""
+
+
+@pytest.fixture
+def manage(page):
+    """A Game Management card about to delete, with a long play history."""
+    page.evaluate(SAVED_HISTORY)
+    page.evaluate("settle()")
+    page.locator("#gm-action").select_option("delete")
+    return page
+
+
+def pick(page, game):
+    page.locator("#gm-game").select_option(game)
+    page.evaluate("settle()")
+
+
+def texts(page, selector):
+    return [
+        " ".join(text.replace("\u202f", " ").split())
+        for text in page.locator(selector).all_text_contents()
+    ]
+
+
+def deletes(page):
+    return page.evaluate(
+        "calls.filter(([type]) => type === 'delete_session').map(([, data]) => data)"
+    )
+
+
+SESSION_ROWS = ".gm-sessions .gm-check"
+
+
+def test_every_saved_game_is_listed(manage):
+    assert texts(manage, "#gm-game option") == [
+        "Select a game…",
+        "Celeste — 20m",
+        "Hades — 3h 45m",
+        "Stray — 50m",
+    ]
+    manage.locator("#gm-platform").select_option("steam")
+    assert texts(manage, "#gm-game option") == ["Select a game…", "Hades — 30m"]
+    # One session in one month needs no month picker, but does say the year.
+    manage.locator("#gm-platform").select_option("")
+    pick(manage, "Celeste")
+    assert manage.locator("#gm-month").count() == 0
+    assert texts(manage, SESSION_ROWS) == ["Wed, Dec 10, 2025, 1:00 PM · 20m · Xbox"]
+
+
+def test_sessions_go_back_a_year(manage):
+    pick(manage, "Stray")
+    assert texts(manage, ".gm-message") == [
+        "No saved sessions of this game in the last year."
+    ]
+    # The whole game can still be deleted.
+    assert manage.locator("#gm-delete-session-btn").count() == 0
+    assert manage.locator("#gm-delete-btn").is_enabled()
+
+
+def test_sessions_are_picked_by_month(manage):
+    pick(manage, "Hades")
+    # Home Assistant's months, not UTC's.
+    assert texts(manage, "#gm-month option") == [
+        "December 2026 (3)",
+        "November 2026 (1)",
+    ]
+    assert texts(manage, SESSION_ROWS) == [
+        "Fri, Dec 18, 8:00 PM · 1h 30m · Xbox",
+        "Thu, Dec 17, 8:00 PM · 30m · Steam",
+        "Thu, Dec 17, 8:00 PM · 45m · Xbox",
+    ]
+    button = manage.locator("#gm-delete-session-btn")
+    assert button.is_disabled()
+    manage.locator("#gm-select-all").check()
+    assert button.text_content() == "Delete 3 Sessions"
+    manage.locator("#gm-month").select_option("2026-11")
+    assert texts(manage, SESSION_ROWS) == ["Mon, Nov 30, 9:00 PM · 1h · Xbox"]
+    assert button.is_disabled()
+    manage.locator("#gm-month").select_option("2026-12")
+    assert manage.locator(".gm-sessions input:checked").count() == 0
+    # A platform picked above narrows the sessions, which needn't name it.
+    manage.locator("#gm-platform").select_option("steam")
+    pick(manage, "Hades")
+    assert texts(manage, SESSION_ROWS) == ["Thu, Dec 17, 8:00 PM · 30m"]
+
+
+def test_several_sessions_are_deleted_together(manage):
+    pick(manage, "Hades")
+    manage.locator("#gm-select-all").check()
+    manage.locator("#gm-delete-session-btn").click()
+    assert texts(manage, ".gm-confirm-title") == [
+        "Are you sure you want to delete these 3 sessions?"
+    ]
+    assert texts(manage, ".gm-confirm-line")[:4] == [
+        "Profile: Maya",
+        "Game: Hades",
+        "Total: 2h 45m",
+        "Fri, Dec 18, 8:00 PM · 1h 30m · Xbox",
+    ]
+    manage.locator(".gm-confirm-cancel").click()
+    assert deletes(manage) == []
+    assert manage.locator(".gm-sessions input:checked").count() == 3
+    manage.locator("#gm-delete-session-btn").click()
+    manage.locator(".gm-confirm-yes").click()
+    manage.evaluate("settle(50)")
+    same_moment = "2026-12-18T01:00:00+00:00"
+    game = {"player": "Maya", "game": "Hades"}
+    assert deletes(manage) == [
+        {
+            **game,
+            "platform": "xbox",
+            "start_time": ["2026-12-19T01:00:00+00:00", same_moment],
+        },
+        {**game, "platform": "steam", "start_time": [same_moment]},
+    ]
+    assert "Deleted 3 sessions of Hades." in texts(manage, "#gm-status")[0]
+    assert texts(manage, SESSION_ROWS) == ["Mon, Nov 30, 9:00 PM · 1h · Xbox"]
+
+
+def test_a_long_list_is_shortened_in_the_question(manage):
+    manage.evaluate(
+        """() => { for (let day = 1; day < 9; day++) saved.push({ game: "Tunic", platform: "xbox",
+          label: "Xbox", start_time: `2026-10-0${day}T18:00:00+00:00`, seconds: 600 });
+          card._loadSaved(true); return settle(); }"""
+    )
+    pick(manage, "Tunic")
+    manage.locator("#gm-select-all").check()
+    manage.locator("#gm-delete-session-btn").click()
+    lines = texts(manage, ".gm-confirm-line")
+    assert (len(lines), lines[2], lines[-1]) == (9, "Total: 1h 20m", "and 3 more")
+
+
+def test_a_platform_that_couldnt_be_changed_is_explained(manage):
+    manage.evaluate("fail.steam = 'Steam <b>said</b> no'")
+    pick(manage, "Hades")
+    manage.locator("#gm-select-all").check()
+    manage.locator("#gm-delete-session-btn").click()
+    manage.locator(".gm-confirm-yes").click()
+    manage.evaluate("settle(50)")
+    status = texts(manage, "#gm-status")[0]
+    assert "Not every session was deleted: Steam <b>said</b> no" in status
+    assert texts(manage, SESSION_ROWS) == ["Thu, Dec 17, 8:00 PM · 30m · Steam"]
+
+
+def test_a_late_answer_for_another_game_is_ignored(manage):
+    manage.evaluate(
+        "() => { late.Hades = new Promise((resolve) => { window.arrive = resolve; }); }"
+    )
+    pick(manage, "Hades")
+    assert texts(manage, ".gm-message") == ["Loading…"]
+    pick(manage, "Celeste")
+    manage.evaluate("arrive(); settle()")
+    assert texts(manage, SESSION_ROWS) == ["Wed, Dec 10, 2025, 1:00 PM · 20m · Xbox"]
+
+
+def test_chosen_sessions_stay_chosen_while_someone_plays(manage):
+    manage.evaluate(
+        """() => { for (let hour = 10; hour < 24; hour++) saved.push({ game: "Hades",
+          platform: "xbox", label: "Xbox", start_time: `2026-12-10T${hour}:00:00+00:00`,
+          seconds: 600 }); }"""
+    )
+    pick(manage, "Hades")
+    manage.locator(".gm-sessions input").nth(12).check()
+    manage.evaluate(
+        """async () => {
+          card.shadowRoot.activeElement?.blur();
+          window.list = card.shadowRoot.querySelector(".gm-sessions");
+          list.scrollTop = 150;
+          play(999999);
+          card.hass = hass;
+          await settle(600);
+        }"""
+    )
+    assert manage.evaluate("list.isConnected") is False
+    assert (
+        manage.evaluate("card.shadowRoot.querySelector('.gm-sessions').scrollTop")
+        == 150
+    )
+    assert manage.locator(".gm-sessions input").nth(12).is_checked()
+    assert manage.locator("#gm-delete-session-btn").text_content() == "Delete Session"
+
+
+def test_an_older_session_is_reassigned(manage):
+    manage.locator("#gm-action").select_option("reassign")
+    pick(manage, "Hades")
+    manage.locator("#gm-month").select_option("2026-11")
+    manage.locator("#gm-session").select_option(index=1)
+    manage.locator("#gm-reassign-player").select_option(
+        "sensor.gaming_status_maya_master"
+    )
+    manage.locator("#gm-reassign-platform").select_option("steam")
+    manage.locator("#gm-reassign-btn").click()
+    manage.evaluate("settle()")
+    assert manage.evaluate(
+        "calls.find(([type]) => type === 'reassign_session')[1]"
+    ) == {
+        "from_player": "Maya",
+        "from_platform": "xbox",
+        "game": "Hades",
+        "start_time": "2026-12-01T02:00:00+00:00",
+        "to_player": "Maya",
+        "to_platform": "steam",
+    }
+
+
+def test_an_older_integration_lists_recent_sessions(page):
+    page.evaluate(SAVED_HISTORY)
+    page.evaluate(
+        """async () => {
+          hass.callWS = async (msg) => {
+            if (msg.type === "get_states") return Object.values(hass.states);
+            throw { code: "unknown_command" };
+          };
+          card.remove();
+          window.card = addCard("gaming-status-game-management-card", {});
+          await settle();
+        }"""
+    )
+    page.locator("#gm-action").select_option("delete")
+    assert texts(page, "#gm-game option") == ["Select a game…", "Hades — 1h 30m"]
+    pick(page, "Hades")
+    assert page.locator(".gm-sessions, #gm-month").count() == 0
+    page.locator("#gm-session").select_option(index=1)
+    page.locator("#gm-delete-session-btn").click()
+    page.locator(".gm-confirm-yes").click()
+    page.evaluate("settle()")
+    assert deletes(page) == [
+        {"player": "Maya", "game": "Hades", "start_time": "2026-12-19T01:00:00+00:00"}
+    ]
 
 
 def test_friends_players_cant_be_managed(page):
@@ -628,6 +913,287 @@ def test_the_achievement_leaderboard(page, config, rows):
     [[_type, message]] = page.evaluate("calls")
     assert message["achievements"] is True
     assert message["range"] == "week"
+
+
+@pytest.mark.parametrize(
+    ("config", "asked", "rows"),
+    [
+        # The sensors keep only the last 20 sessions.
+        ({"metric": "sessions"}, ["week"], "Theo 1,204 Maya 31"),
+        ({"metric": "sessions", "window": "year"}, ["year"], "Theo 1,204 Maya 31"),
+        # Their lifetime totals go back further than the play history.
+        ({"metric": "sessions", "window": "all"}, [], "Maya 5,000 Theo 40"),
+        # Saved before All Time was a time window.
+        ({"metric": "all_time_sessions"}, [], "Maya 5,000 Theo 40"),
+        ({"metric": "all_time_hours", "window": "month"}, [], "Maya 90h Theo 7h"),
+        ({"metric": "all_time_top_games"}, [], "Hades 80h"),
+    ],
+)
+def test_the_leaderboard_over_time(page, config, asked, rows):
+    found = page.evaluate(
+        """async (config) => {
+          player("Maya", { all_time_session_count: 5000, all_time_total_hours: 90,
+            all_time_top_games: [{ game: "Hades", hours: 80 }] });
+          player("Theo", { all_time_session_count: 40, all_time_total_hours: 7 });
+          answer = { unit: "day", bars: [{ start: "2026-01-01", end: "2026-01-01" }], players: {
+            "sensor.gaming_status_maya_master": { bars: [{}], sessions: 31 },
+            "sensor.gaming_status_theo_master": { bars: [{}], sessions: 1204 },
+          } };
+          const card = addCard("gaming-status-leaderboard-card",
+            { show_window_picker: !config.metric.startsWith("all_time"), ...config });
+          await settle();
+          return { asked: calls.map(([, msg]) => msg.range), picker: !!card._pickerEl,
+            text: card.shadowRoot.getElementById("chart-container")
+              .textContent.replace(/\\s+/g, " ").trim() };
+        }""",
+        config,
+    )
+    assert found["text"] == rows
+    assert found["asked"] == asked
+    assert found["picker"] is not config["metric"].startswith("all_time")
+
+
+@pytest.mark.parametrize(
+    ("count", "days_ago", "reply", "asked", "row"),
+    [
+        # The list goes back to the start of the week, or isn't full.
+        (20, 9, 5, 0, "Maya - Celeste 10m"),
+        (19, 0, 5, 0, "Maya - Celeste 10m"),
+        # Something longer can be missing from a full list.
+        (20, 0, 5, 1, "Maya - Hades 5h"),
+        # The newest session isn't in the last answer yet.
+        (20, 0, 0.1, 1, "Maya - Celeste 10m"),
+        # A friend's player, or an older Gaming Status.
+        (20, 0, None, 1, "Maya - Celeste 10m"),
+        (20, 0, "error", 1, "Maya - Celeste 10m"),
+    ],
+)
+def test_the_longest_session_of_a_busy_week(page, count, days_ago, reply, asked, row):
+    found = page.evaluate(
+        """async ([count, daysAgo, reply]) => {
+          const session = (days) => ({ game: "Celeste", duration_seconds: 600,
+            start_time: new Date(Date.now() - days * 86400000).toISOString() });
+          player("Maya", { recent_sessions: [
+            ...Array.from({ length: count - 1 }, () => session(0)), session(daysAgo)] });
+          player("Theo", { recent_sessions: [] });
+          answer = { bars: [], players: reply === null ? {} : {
+            "sensor.gaming_status_maya_master":
+              { longest: { game: "Hades", seconds: reply * 3600 } } } };
+          if (reply === "error") answer = Promise.reject({ code: "unknown_command" });
+          const card = addCard("gaming-status-leaderboard-card", { metric: "longest", max_players: 1 });
+          const text = () => card.shadowRoot.getElementById("chart-container")
+            .textContent.replace(/\\s+/g, " ").trim();
+          const first = text();
+          await settle();
+          return { first, row: text(), asked: calls.map(([, msg]) => [msg.range, msg.entity_ids]) };
+        }""",
+        [count, days_ago, reply],
+    )
+    # There's no wait for the answer.
+    assert found["first"] == "Maya - Celeste 10m"
+    assert found["row"] == row
+    assert found["asked"] == [["week", ["sensor.gaming_status_maya_master"]]] * asked
+
+
+def test_an_old_all_time_metric_in_the_editor(page):
+    found = page.evaluate(
+        """() => {
+          player("Maya");
+          const editor = document.createElement("gaming-status-leaderboard-editor");
+          let saved;
+          editor.addEventListener("config-changed", (ev) => { saved = ev.detail.config; });
+          editor.setConfig(Object.freeze({ metric: "all_time_sessions", window: "calendar" }));
+          editor.hass = hass;
+          document.body.append(editor);
+          const get = (id) => editor.shadowRoot.getElementById(id);
+          const shown = [get("metric").value, get("window").value,
+            get("window-selector").style.display, get("metric").options.length];
+          get("window").value = "month";
+          get("window").dispatchEvent(new Event("change", { bubbles: true }));
+          return [shown, saved.metric, saved.window, saved.rolling];
+        }"""
+    )
+    assert found == [["sessions", "all", "block", 7], "sessions", "month", False]
+
+
+LAUNCHER_SESSIONS = """() => {
+  const start_time = new Date().toISOString();
+  const session = (platform, hours) =>
+    ({ game: "Hades", platform, start_time, duration_seconds: hours * 3600 });
+  player("Maya", { recent_sessions: [session("Epic", 2), session("Steam", 3),
+    session("Battle.net", 1), session("Xbox", 4), session("<i>Odd</i>", 1)] });
+  answer = { unit: "week", bars: [], players: { "sensor.gaming_status_maya_master": {
+    platforms: { PC: 36000, Xbox: 3600 },
+    launchers: { Steam: 18000, Epic: 14400, gsa: 3600 } } } };
+  window.split = async (config) => {
+    const card = addCard("gaming-status-donut-card", config);
+    // It draws once the browser has given it a width.
+    for (let i = 0; i < 100 && !card.shadowRoot.querySelector("svg"); i++) await settle();
+    return Object.fromEntries([...card.shadowRoot.querySelectorAll("rect[data-platform]")]
+      .filter((el) => +el.dataset.hours).map((el) => [el.dataset.platform, +el.dataset.hours]));
+  };
+}"""
+
+
+@pytest.mark.parametrize(
+    ("config", "hours"),
+    [
+        ({}, {"Xbox": 4, "PC": 7}),
+        (
+            {"launchers": ["Epic Games", "Steam"]},
+            {"Xbox": 4, "Epic Games": 2, "Steam": 3, "Other PC": 2},
+        ),
+        ({"launchers": "epic, GOG"}, {"Xbox": 4, "Epic Games": 2, "Other PC": 5}),
+        # Nothing on GOG, so PC keeps its name. Consoles aren't launchers.
+        ({"launchers": ["GOG", "Xbox", "constructor"]}, {"Xbox": 4, "PC": 7}),
+        # Nothing's left for Other PC.
+        (
+            {"launchers": ["Steam", "Epic", "Battle.net", "<i>Odd</i>"]},
+            {"Xbox": 4, "Steam": 3, "Epic Games": 2, "Battle.net": 1, "<i>Odd</i>": 1},
+        ),
+        (
+            {"window": "month", "launchers": ["Epic Games"]},
+            {"Xbox": 1, "Epic Games": 4, "Other PC": 6},
+        ),
+    ],
+)
+def test_platforms_split_by_launcher(page, config, hours):
+    page.evaluate(LAUNCHER_SESSIONS)
+    assert page.evaluate("(config) => split(config)", config) == hours
+
+
+def test_an_older_integration_keeps_pc_together(page):
+    page.evaluate(LAUNCHER_SESSIONS)
+    page.evaluate("delete answer.players['sensor.gaming_status_maya_master'].launchers")
+    shown = page.evaluate("split({ window: 'month', launchers: ['Steam'] })")
+    assert shown == {"Xbox": 1, "PC": 10}
+
+
+@pytest.mark.parametrize(
+    ("count", "config", "change", "hours"),
+    [
+        # 20 sessions of 6 minutes, and the play history has more.
+        (20, {}, "", {"Xbox": 1, "PC": 10}),
+        (
+            20,
+            {"launchers": ["Steam"]},
+            "",
+            {"Xbox": 1, "Steam": 5, "Other PC": 5},
+        ),
+        # A list that isn't full has everything.
+        (19, {}, "", {"PC": 1.9}),
+        # A friend's player.
+        (20, {}, "answer.players = {}", {"PC": 2}),
+        # An older Gaming Status doesn't know the launchers.
+        (20, {}, "delete maya.launchers", {"Xbox": 1, "PC": 10}),
+        (20, {"launchers": ["Steam"]}, "delete maya.launchers", {"Steam": 2}),
+    ],
+)
+def test_platforms_in_a_busy_week(page, count, config, change, hours):
+    page.evaluate(LAUNCHER_SESSIONS)
+    page.evaluate(
+        """([count, change]) => {
+          const maya = answer.players["sensor.gaming_status_maya_master"];
+          eval(change);
+          player("Maya", { recent_sessions: Array.from({ length: count }, () => ({ game: "Hades",
+            platform: "Steam", start_time: new Date().toISOString(), duration_seconds: 360 })) });
+        }""",
+        [count, change],
+    )
+    found = page.evaluate("(config) => split(config)", config)
+    assert found == pytest.approx(hours)
+    asked = page.evaluate("calls.map(([, msg]) => msg.range)")
+    assert asked == (["week"] if count == 20 else [])
+
+
+BUSY_ON_PC = """() => {
+  // 20 newer sessions on PC push the PlayStation ones off the player's list.
+  const at = (day) => new Date(Date.UTC(2026, 0, day)).toISOString();
+  const session = (game, platform, day) => ({ game, platform, date: at(day).slice(0, 10),
+    platform_key: platform.toLowerCase(), start_time: at(day), end_time: at(day), duration_seconds: 600 });
+  const pc = Array.from({ length: 20 }, (_, i) => session("Celeste", "Steam", 31 - i));
+  const ps = [session("Astro Bot", "PlayStation", 11), session("Returnal", "PlayStation", 5)];
+  window.busy = (recent) => {
+    player("Maya", { recent_sessions: recent });
+    setState("sensor.gaming_status_maya_steam", { secondary: "", recent_sessions: pc });
+    setState("sensor.gaming_status_maya_playstation", { secondary: "", recent_sessions: ps });
+  };
+  busy([...pc.slice(0, 19), ps[0]]);
+  setState("sensor.gaming_status_maya_library_playstation", { games: [
+    ["Returnal", 5], ["Astro Bot", 11], ["Bloodborne", 2], ["Not Maya's", 20], ["Never Played"]]
+    .map(([title, day]) => ({ title, percent: 10, _activity_ts: day ? at(day) : null })) });
+  window.short = () => busy([ps[0]]);
+}"""
+
+
+def test_recent_activity_finds_older_sessions_on_a_platform(page):
+    page.evaluate(BUSY_ON_PC)
+    games = """(config) => [...addCard("gaming-status-recent-activity-card", config)
+      .shadowRoot.querySelectorAll("[data-details]")].map((el) => el.dataset.details)"""
+    only = {"show_platform_steam": False}
+    assert page.evaluate(games, only) == ["Astro Bot", "Returnal"]
+    # Every session once, though two sensors list most of them.
+    everything = page.evaluate(games, {"max_sessions": 20})
+    assert everything == ["Celeste"] * 20
+    # A list that isn't full has all there is.
+    page.evaluate("short()")
+    assert page.evaluate(games, only) == ["Astro Bot"]
+
+
+@pytest.mark.parametrize(
+    ("count", "games"),
+    [
+        (1, ["Astro Bot"]),
+        (2, ["Astro Bot", "Returnal"]),
+        # The library fills the rest, without games that aren't in the sessions
+        # but should be, or that were never played.
+        (5, ["Astro Bot", "Returnal", "Bloodborne"]),
+    ],
+)
+def test_the_gamercard_fills_its_rows(page, count, games):
+    page.evaluate(BUSY_ON_PC)
+    text = page.evaluate(
+        """(count) => addCard("gaming-status-gamercard-card", { platform: "playstation",
+          single_entity: "sensor.gaming_status_maya_master", recent_games_count: count })
+          .shadowRoot.getElementById("gc-content").textContent""",
+        count,
+    )
+    every = ["Astro Bot", "Returnal", "Bloodborne", "Not Maya's", "Never Played"]
+    shown = sorted((g for g in every if g in text), key=text.index)
+    assert shown == games
+
+
+def test_the_platforms_editor_lists_the_launchers_players_have(page):
+    page.evaluate(LAUNCHER_SESSIONS)
+    page.evaluate(
+        """() => {
+          answer.players["sensor.gaming_status_maya_master"].launchers.GOG = 60;
+          window.editor = document.createElement("gaming-status-donut-editor");
+          editor.addEventListener("config-changed", (ev) => {
+            window.saved = ev.detail.config;
+            editor.setConfig(saved);
+          });
+          editor.setConfig(Object.freeze({ launchers: ["Epic"] }));
+          editor.hass = hass;
+          document.body.append(editor);
+          return settle();
+        }"""
+    )
+    group = page.get_by_role("group", name="PC Launchers to Show Separately")
+    # GOG's session is only in the play history.
+    names = ["<i>Odd</i>", "Battle.net", "Epic Games", "GOG", "Steam"]
+    assert group.locator("label").all_inner_texts() == names
+    assert group.get_by_label("Epic Games").is_checked()
+    group.get_by_label("Steam").check()
+    assert page.evaluate("saved.launchers") == ["Epic Games", "Steam"]
+    group.get_by_label("Epic Games").uncheck()
+    assert page.evaluate("saved.launchers") == ["Steam"]
+    # The other settings still save.
+    page.get_by_label("Color Palette").select_option("soft")
+    assert page.evaluate("[saved.color_palette, saved.launchers]") == [
+        "soft",
+        ["Steam"],
+    ]
 
 
 def test_every_card_has_a_size_for_sections_dashboards(page):
