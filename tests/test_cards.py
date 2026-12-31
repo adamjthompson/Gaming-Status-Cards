@@ -526,6 +526,257 @@ def test_history_that_went_stale_while_closed_is_asked_for_again(page):
     assert page.evaluate("asked()") == 2
 
 
+def idle_requests(page, card, config, minutes=60):
+    """How often a card asks for its history while nothing changes."""
+    page.clock.install()
+    page.evaluate(
+        """([type, config]) => {
+          player("Maya", {});
+          const day = { start: "2026-01-01", end: "2026-01-01" };
+          window.answer = { start: day.start, bars: [day], players: {
+            "sensor.gaming_status_maya_master": { bars: [{ Hades: 3600 }] } } };
+          window.asked = () => calls.filter((c) => c[0] === "gaming_status/play_history").length;
+          window.card = addCard(type, config);
+        }""",
+        [card, config],
+    )
+    for _ in range(minutes):
+        page.clock.run_for(60_000)
+    return page.evaluate("asked()")
+
+
+def test_an_idle_history_card_asks_every_five_minutes(page):
+    config = {"metric": "hours", "window": "month"}
+    assert idle_requests(page, "gaming-status-leaderboard-card", config) <= 13
+
+
+def test_an_idle_year_calendar_asks_every_fifteen_minutes(page):
+    assert idle_requests(page, "gaming-status-calendar-card", {}) <= 5
+
+
+def test_an_idle_public_page_card_rarely_redraws(page):
+    page.evaluate("hass.readOnly = true")
+    config = {"metric": "hours", "window": "month"}
+    assert idle_requests(page, "gaming-status-leaderboard-card", config, 10) <= 11
+
+
+@pytest.mark.parametrize("seconds", [5, 59, 61, 200, 299])
+def test_a_change_is_still_asked_about_within_a_minute(page, seconds):
+    config = {"metric": "hours", "window": "month"}
+    assert idle_requests(page, "gaming-status-leaderboard-card", config, 0) == 1
+    page.clock.run_for(seconds * 1000)
+    page.evaluate("player('Maya', { state: 1 }); card.hass = hass")
+    page.clock.run_for(60_000)
+    assert page.evaluate("asked()") == 2
+
+
+def test_history_that_failed_is_asked_for_again_in_a_minute(page):
+    page.evaluate(
+        """() => {
+          const ask = hass.callWS;
+          hass.callWS = async (msg) => { await ask(msg); throw new Error("down"); };
+        }"""
+    )
+    config = {"metric": "hours", "window": "month"}
+    assert idle_requests(page, "gaming-status-leaderboard-card", config, 5) >= 5
+
+
+# A slideshow of either card with games A, B, C... each with its own artwork.
+# shown() lists every slide's artwork and how visible it is, topmost last.
+SLIDES = """
+window.art = (name) => `https://art.example.com/${name}.png`;
+window.slideshow = (type, names, config = {}) => {
+  if (type === "gaming-slideshow-card") {
+    for (const id of Object.keys(hass.states)) delete hass.states[id];
+    names.forEach((name) => player("P" + name, { current_game: name, game_hero_art: art(name),
+      entity_picture: art("face") }));
+    for (const id of Object.keys(hass.states)) hass.states[id].state = "online";
+  } else {
+    player("Maya", {});
+    setState("sensor.gaming_status_maya_library_summary", { games: names.map((name) => (
+      { title: name, platform: "steam", percent: 100, game_cover_art: art(name) })) });
+    config = { display_mode: "slideshow", max_games: 50, ...config };
+  }
+  return addCard(type, { time_per_slide: 5, transition_time: 1, ...config });
+};
+window.slidesOf = (card) => [...card.shadowRoot.querySelectorAll(".slide, .ct-slide")];
+window.artOf = (slide) => {
+  const el = slide.classList.contains("ct-slide") ? slide : slide.firstElementChild;
+  return (/com\\/(.*)\\.png/.exec(el.style.backgroundImage) || [])[1] || "";
+};
+window.shown = (card) => slidesOf(card)
+  .map((slide) => { const css = getComputedStyle(slide);
+    return [artOf(slide), Number(css.opacity), Number(css.zIndex)]; })
+  .filter(([, opacity]) => opacity > 0)
+  .sort((a, b) => a[2] - b[2]);
+window.current = (card) => artOf(slidesOf(card).find((slide) => slide.style.zIndex === "2"));
+window.fades = (card) => slidesOf(card).flatMap((slide) => slide.getAnimations());
+true;
+"""
+
+SLIDESHOWS = ["gaming-slideshow-card", "gaming-status-completion-tracker-card"]
+
+
+@pytest.fixture
+def slides(page):
+    page.clock.install()
+    page.evaluate(SLIDES)
+    return page
+
+
+@pytest.mark.parametrize("card", SLIDESHOWS)
+def test_slides_take_turns_and_start_over(slides, card):
+    slides.evaluate("(type) => { window.card = slideshow(type, ['A', 'B', 'C']); }", card)
+    seen = []
+    for _ in range(7):
+        slides.clock.run_for(2_500)
+        slides.evaluate("fades(card).forEach((fade) => fade.finish())")
+        slides.wait_for_function("shown(card).length === 1")
+        seen.append(slides.evaluate("shown(card)"))
+        slides.clock.run_for(2_500)
+    # One whole slide each time, and nothing left running until the next.
+    assert [[one[0] for one in now] for now in seen] == [[n] for n in "ABCABCA"]
+    assert all(now[0][1] == 1 for now in seen)
+
+
+@pytest.mark.parametrize("card", SLIDESHOWS)
+def test_nothing_runs_between_slides(slides, card):
+    slides.evaluate("(type) => { window.card = slideshow(type, ['A', 'B', 'C']); }", card)
+    slides.clock.run_for(5_000)
+    fade = slides.evaluate(
+        """() => {
+          const [fade, ...more] = fades(card);
+          const { duration, easing } = fade.effect.getTiming();
+          fade.pause();
+          fade.currentTime = 500;
+          const during = shown(card);
+          fade.finish();
+          return { more: more.length, duration, easing, during };
+        }"""
+    )
+    assert (fade["more"], fade["duration"], fade["easing"]) == (0, 1000, "ease")
+    # The next one fades in on top of the whole one before it.
+    (before, solid, _), (after, partly, _) = fade["during"]
+    assert (before, solid, after) == ("A", 1, "B")
+    assert 0.5 < partly < 1
+    slides.wait_for_function("shown(card).length === 1")
+    assert slides.evaluate("[current(card), fades(card).length]") == ["B", 0]
+    styles = slides.evaluate("card.shadowRoot.innerHTML")
+    assert "@keyframes" not in styles
+
+
+@pytest.mark.parametrize("card", SLIDESHOWS)
+def test_a_slideshow_stops_with_its_card(slides, card):
+    slides.evaluate("(type) => { window.card = slideshow(type, ['A', 'B', 'C']); }", card)
+    slides.clock.run_for(5_100)
+    assert slides.evaluate("current(card)") == "B"
+    slides.evaluate(
+        """() => {
+          window.watcher = { count: 0 };
+          new MutationObserver((all) => { watcher.count += all.length; })
+            .observe(card.shadowRoot, { attributes: true, subtree: true });
+          card.remove();
+        }"""
+    )
+    slides.clock.run_for(60_000)
+    assert slides.evaluate("watcher.count") == 0
+    # Put back, it starts from the first slide, as an animation does.
+    slides.evaluate("document.body.append(card)")
+    slides.clock.run_for(100)
+    assert slides.evaluate("current(card)") == "A"
+    slides.clock.run_for(5_000)
+    assert slides.evaluate("current(card)") == "B"
+
+
+def test_a_changed_slideshow_starts_over_and_an_unchanged_one_doesnt(slides):
+    slides.evaluate("() => { window.card = slideshow('gaming-slideshow-card', ['A', 'B', 'C']); }")
+    slides.clock.run_for(5_100)
+    slides.evaluate(
+        """() => {
+          const [id] = Object.keys(hass.states);
+          setState(id, { ...hass.states[id].attributes }, "online");
+          card.hass = hass;
+        }"""
+    )
+    assert slides.evaluate("current(card)") == "B"
+    slides.evaluate(
+        """() => {
+          player("PD", { current_game: "D", game_hero_art: art("D") });
+          setState("sensor.gaming_status_pd_master",
+            hass.states["sensor.gaming_status_pd_master"].attributes, "online");
+          card.hass = hass;
+        }"""
+    )
+    assert slides.evaluate("[current(card), slidesOf(card).length]") == ["A", 4]
+    # Down to one game: it stays put.
+    slides.evaluate(
+        """() => {
+          for (const name of ["pa", "pb", "pc"]) {
+            const id = `sensor.gaming_status_${name}_master`;
+            setState(id, hass.states[id].attributes, "offline");
+          }
+          card.hass = hass;
+        }"""
+    )
+    slides.clock.run_for(20_000)
+    assert slides.evaluate("slidesOf(card).length") == 0
+    assert "D.png" in slides.evaluate("card.shadowRoot.innerHTML")
+
+
+@pytest.mark.parametrize(
+    ("config", "duration"),
+    [
+        ({"time_per_slide": 2, "transition_time": 5}, 2000),
+        ({"time_per_slide": "", "transition_time": ""}, 1000),
+        ({"time_per_slide": 3, "transition_time": 0}, None),
+    ],
+)
+def test_odd_slideshow_times(slides, config, duration):
+    slides.evaluate(
+        "(config) => { window.card = slideshow('gaming-slideshow-card', ['A', 'B'], config); }",
+        config,
+    )
+    slides.clock.run_for(5_000)
+    fades = slides.evaluate("fades(card).map((fade) => fade.effect.getTiming().duration)")
+    assert fades in ([[]] if duration is None else [[], [duration]])
+    if duration is None:
+        assert slides.evaluate("shown(card)") == [["B", 1, 2]]
+
+
+def test_a_slideshow_in_the_background_waits_and_catches_up(slides):
+    slides.evaluate(
+        """() => {
+          window.card = slideshow("gaming-slideshow-card", ["A", "B", "C"]);
+          Object.defineProperty(document, "hidden", { configurable: true, get: () => window.away });
+          window.away = true;
+        }"""
+    )
+    slides.clock.run_for(5_000)
+    slides.evaluate("window.now = current(card)")
+    slides.clock.run_for(8_000)
+    assert slides.evaluate("current(card) === now")
+    slides.evaluate("away = false; document.dispatchEvent(new Event('visibilitychange'))")
+    # 13 seconds in: the third slide, well past its fade.
+    assert slides.evaluate("shown(card)") == [["C", 1, 2]]
+    slides.clock.run_for(2_000)
+    assert slides.evaluate("current(card)") == "A"
+
+
+def test_the_completion_tracker_loads_artwork_as_its_needed(slides):
+    slides.evaluate(
+        """() => {
+          const names = Array.from({ length: 30 }, (_, i) => `G${String(i).padStart(2, "0")}`);
+          window.card = slideshow("gaming-status-completion-tracker-card", names);
+          window.loaded = () => slidesOf(card).filter((slide) => artOf(slide)).length;
+        }"""
+    )
+    assert slides.evaluate("loaded()") == 3
+    slides.clock.run_for(5_100)
+    assert slides.evaluate("[loaded(), current(card)]") == [4, "G01"]
+    slides.clock.run_for(150_000)
+    assert slides.evaluate("[loaded(), current(card)]") == [30, "G01"]
+
+
 HOUR = 3600
 DETAILS = {
     "entity_id": "sensor.gaming_status_maya_master",
@@ -1602,3 +1853,199 @@ def test_parental_editor(parental):
     assert result[0]["single_entity"] == "sensor.gaming_status_juno_master"
     assert result[0]["controls"] == "none"
     assert result[1] is False
+
+
+def test_the_year_calendar_writes_its_dates_quickly(page):
+    wrong, written, days = page.evaluate(
+        """async () => {
+          player("Maya", {});
+          const bars = Array.from({ length: 365 }, (_, i) => {
+            const day = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+            return { start: day, end: day };
+          });
+          window.answer = { start: "2026-01-01", bars, players: {
+            "sensor.gaming_status_maya_master": { bars: bars.map(() => ({ Hades: 3600 })) } } };
+          const write = Date.prototype.toLocaleDateString;
+          let written = 0;
+          Date.prototype.toLocaleDateString = function (...args) {
+            written++;
+            return write.apply(this, args);
+          };
+          const card = addCard("gaming-status-calendar-card", {});
+          await settle(100);
+          Date.prototype.toLocaleDateString = write;
+          const squares = [...card.shadowRoot.querySelectorAll("rect[data-day]")];
+          const wrong = squares.filter((square) => {
+            const [y, m, d] = square.dataset.day.split("-").map(Number);
+            const date = new Date(y, m - 1, d).toLocaleDateString(undefined,
+              { weekday: "short", month: "short", day: "numeric" });
+            return square.getAttribute("aria-label") !== `${date}: 1h`;
+          });
+          return [wrong.length, written, squares.length];
+        }"""
+    )
+    assert (wrong, days) == (0, 365)
+    # The months, weekdays, and summary, but not each day.
+    assert written < 50
+
+
+# Text that tries to become part of the page, in every field a card reads.
+HOSTILE = """
+window.pwned = () => { window.hit = true; };
+const plant = "<img data-planted src=x onerror=pwned()>";
+window.text = `HOSTILE"'>${plant}</style></script><script>pwned()</script>' onmouseover='pwned()' data-planted='`;
+const art = `https://art.example.com/HOSTILE.png?a='"&quot;);--planted:1;}</style>${plant}`;
+const color = `red;--planted:1"'>${plant}`;
+const day = gamingStatusTodayKey(hass);
+const now = new Date().toISOString();
+const session = { game: text, platform: text, platform_key: "steam", label: text, date: day,
+  start_time: now, end_time: now, duration_seconds: 3600, game_cover_art: art, game_hero_art: art,
+  game_icon_art: art, game_logo_art: art, game_dominant_color: color, launcher: text };
+const unlock = { ...session, name: text, description: text, icon_url: art, unlocked_at: now,
+  timestamp: now, tier: "gold", rarity: text };
+const game = (platform, percent) => ({ title: text, name: text, platform, console: text, percent,
+  game_cover_art: art, game_hero_art: art, game_icon_art: art, game_logo_art: art,
+  achievements_earned: 5, achievements_total: 10, playtime_hours: 3, _activity_ts: now,
+  trophies_earned: { platinum: 1, gold: 1 }, trophies_total: { platinum: 1, gold: 2 } });
+const shared = { friendly_name: text + " Gaming Status Master", secondary: text, gamertag: text,
+  entity_picture: art, current_game: text, active_platform: text, active_platform_key: "steam",
+  game_cover_art: art, game_hero_art: art, game_icon_art: art, game_logo_art: art,
+  game_dominant_color: color, color_extraction_enabled: true, play_start_time: now,
+  last_played_game: text, current_game_rating: text, achievement_tracking_enabled: true,
+  play_history: { [day]: { [text]: 7200 } }, platform_split: { [text]: 3600, Steam: 3600 },
+  recent_sessions: [session], recent_achievements: [unlock], total_daily_hours: 1,
+  rolling_weekly_hours: 2, calendar_weekly_hours: 2, all_time_total_hours: 9, all_time_session_count: 3,
+  all_time_top_games: [{ game: text, hours: 9, seconds: 32400 }, { game: "Hades", hours: 1, seconds: 3600 }],
+  rolling_weekly_breakdown: { [text]: 2 }, calendar_weekly_breakdown: { [text]: 2 },
+  total_weekly_breakdown: { [text]: 2 }, longest_session: { ...session }, username: text };
+setState("sensor.gaming_status_maya_master", shared, "online");
+setState("sensor.gaming_status_theo_master", { ...shared, shared_from: text }, "online");
+setState("sensor.gaming_status_maya_steam", shared, text);
+setState("sensor.gaming_status_maya_xbox", shared, "online");
+for (const platform of ["summary", "steam", "playstation", "xbox"]) {
+  setState(`sensor.gaming_status_maya_library_${platform}`, { friendly_name: text, gamertag: text,
+    game_count: 2, games: [game(platform, 100), { ...game(platform, 50), title: "x" + text }] }, "2");
+}
+const bar = { start: day, end: day };
+const answers = {
+  "gaming_status/play_history": { start: day.slice(0, 4) + "-01-01", unit: "day", bars: [bar],
+    game_colors: { [text]: color }, players: Object.fromEntries(["maya", "theo"].map((name) => [
+      `sensor.gaming_status_${name}_master`, { bars: [{ [text]: 7200 }],
+        platform_bars: [{ [text]: 3600, PC: 3600 }], platforms: { [text]: 3600 }, tier_bars: [{ gold: 1 }],
+        longest: { ...session, seconds: 3600 }, sessions: 1 }])) },
+  "gaming_status/play_sessions": { sessions: [{ ...session, entity_id: "sensor.gaming_status_maya_master",
+    seconds: 3600, start: now, end: now }] },
+  "gaming_status/play_achievements": { achievements: [
+    { ...unlock, entity_id: "sensor.gaming_status_maya_master" }] },
+  "gaming_status/saved_games": { games: [{ game: text, platform: "steam", seconds: 3600, sessions: 1 }] },
+  "gaming_status/game_sessions": { sessions: [{ ...session, seconds: 3600 }] },
+  "gaming_status/game_details": { entity_id: "sensor.gaming_status_maya_master", game: text,
+    saved_since: day, total_seconds: 3600, session_count: 1, platforms: { [text]: 3600 },
+    first_session: { start: now, platform: text }, last_session: { start: now, seconds: 60, platform: text },
+    longest_session: { start: now, seconds: 60 }, unit: "day", bars: [{ ...bar, seconds: 3600 }],
+    achievement_count: 1, achievements: [{ ...unlock, platform: text }], cover_art: art, logo_art: art,
+    library: [{ platform: text, achievements_earned: 1, achievements_total: 2, percent: 50,
+      playtime_hours: 1 }] },
+};
+hass.callWS = async (msg) => msg.type === "get_states" ? Object.values(hass.states) : answers[msg.type];
+window.hass = { ...hass, user: { is_admin: true }, locale: { language: "en-US", time_format: "12" } };
+window.deep = (root) => [...root.querySelectorAll("*")]
+  .flatMap((el) => [el, ...(el.shadowRoot ? deep(el.shadowRoot) : [])]);
+window.planted = (card) => deep(card.shadowRoot).filter((el) => el.hasAttribute("data-planted")
+  || [...el.attributes].some((a) => a.name.startsWith("on") && a.value.includes("pwned"))
+  || (el.localName === "script")
+  || (el.style && el.style.getPropertyValue("--planted"))).map((el) => el.outerHTML.slice(0, 200));
+window.hostileCard = async (type, config) => {
+  const card = addCard(type, { title: text, ...config });
+  await settle();
+  // Hovering fills the tooltips, and selecting opens a game's details.
+  for (const el of deep(card.shadowRoot)) {
+    for (const name of ["mouseover", "mouseenter", "mousemove", "focusin"]) {
+      el.dispatchEvent(new MouseEvent(name, { bubbles: true, composed: true }));
+    }
+    if (planted(card).length) break;
+  }
+  const opens = card.shadowRoot.querySelector("[data-game], rect[data-day]");
+  if (opens) opens.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+  await settle();
+  const all = deep(card.shadowRoot);
+  return { planted: planted(card), hit: Boolean(window.hit),
+    reached: all.some((el) => el.localName !== "style" && ([...el.childNodes].some((n) =>
+      n.nodeType === 3 && n.data.includes("HOSTILE"))
+      || [...el.attributes].some((a) => a.value.includes("HOSTILE")))) };
+};
+true;
+"""
+
+HOSTILE_CONFIGS = {
+    "gaming-status-card": [{}, {"show_gamertags": True, "show_friend_names": True}],
+    "gaming-slideshow-card": [{}, {"artwork_type": "cover"}],
+    "gaming-status-weekly-activity-card": [{}, {"window": "month"}],
+    "gaming-status-donut-card": [{}, {"window": "month"}],
+    "gaming-status-leaderboard-card": [
+        {"metric": metric, "window": window}
+        for metric in ("hours", "game_hours", "longest", "achievements")
+        for window in ("week", "month")
+    ],
+    "gaming-status-calendar-card": [
+        {"color_by": color, "show_player_picker": True}
+        for color in ("hours", "platform", "game", "player")
+    ]
+    + [{"metric": "achievements"}],
+    "gaming-status-parental-controls-card": [{}],
+    "gaming-status-recent-activity-card": [{}, {"show_achievements": True}],
+    "gaming-status-game-management-card": [{}],
+    "gaming-status-playstation-trophies-card": [{}],
+    "gaming-status-completion-tracker-card": [
+        {"display_mode": "slideshow"},
+        {"display_mode": "grid"},
+        {"display_mode": "list", "filter": "near"},
+    ],
+    "gaming-status-stats-card": [{}],
+    "gaming-status-library-card": [{}],
+    "gaming-status-gamercard-card": [{}],
+}
+
+
+def test_hostile_text_covers_every_card(page):
+    types = page.evaluate("customCards.map(({ type }) => type)")
+    assert sorted(types) == sorted(HOSTILE_CONFIGS)
+
+
+@pytest.mark.parametrize("card", HOSTILE_CONFIGS)
+def test_text_never_becomes_part_of_the_page(page, card):
+    page.evaluate(HOSTILE)
+    if card == "gaming-status-parental-controls-card":
+        page.evaluate("setState('switch.gaming_status_enable_parental', {}, 'on')")
+        for rule in ("screen_time", "curfew", "ratings"):
+            page.evaluate(
+                "(id) => setState(id, { friendly_name: text }, 'on')",
+                f"switch.gaming_status_maya_parental_{rule}",
+            )
+    for config in HOSTILE_CONFIGS[card]:
+        for extra in ({}, {"single_entity": "sensor.gaming_status_maya_master"}):
+            result = page.evaluate(
+                "([type, config]) => hostileCard(type, config)", [card, {**config, **extra}]
+            )
+            assert result == {"planted": [], "hit": False, "reached": True}, config
+
+
+@pytest.mark.parametrize("card", HOSTILE_CONFIGS)
+def test_a_cards_settings_never_become_part_of_its_editor(page, card):
+    page.evaluate(HOSTILE)
+    planted, hit = page.evaluate(
+        """async (type) => {
+          const editor = await customElements.get(type).getConfigElement();
+          const { grid_options, ...stub } = customElements.get(type).getStubConfig() || {};
+          const config = Object.fromEntries(Object.entries(stub)
+            .map(([key, value]) => [key, typeof value === "string" ? text : value]));
+          editor.setConfig({ ...config, type: "custom:" + type, title: text, manual_entities: text,
+            custom_colors: text, avatar_name_map: text, selected_entities: text });
+          editor.hass = hass;
+          document.body.append(editor);
+          await settle();
+          return [planted(editor), Boolean(window.hit)];
+        }""",
+        card,
+    )
+    assert (planted, hit) == ([], False)
