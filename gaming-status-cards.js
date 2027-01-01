@@ -623,6 +623,16 @@ function gamingStatusCleanPlayerName(rawName) {
   return String(rawName).replace(GAMING_STATUS_NAME_SUFFIX_RE, "").trim();
 }
 
+// The name exactly as it's set up in Gaming Status, for changing a player's
+// history: "Dad PC" can be a player of their own, next to "Dad". Their sensor
+// is called "<name> Gaming Status". One that isn't was renamed in Home
+// Assistant, so its name is only cleaned up as usual.
+function gamingStatusFullPlayerName(rawName) {
+  const name = String(rawName);
+  const full = name.replace(/\s+Gaming Status(?:\s+Master)?\s*$/i, "");
+  return full === name ? gamingStatusCleanPlayerName(name) : full.trim();
+}
+
 // A friend's player (shared through Gaming Status Server) carries the
 // friend's name in `shared_from`; "" for the household's own players.
 function gamingStatusSharedFrom(stateObj) {
@@ -1007,7 +1017,9 @@ function gamingStatusGetPlayerEntities(hass, targetSuffix) {
 // doesn't keep and can't change.
 function gamingStatusGetOwnPlayerEntities(hass) {
   return gamingStatusGetPlayerEntities(hass, GAMING_STATUS_DEFAULT_ENTITIES_PATTERN)
-    .filter(p => !gamingStatusSharedFrom(hass.states[p.id]));
+    .filter(p => !gamingStatusSharedFrom(hass.states[p.id]))
+    .map(p => ({ ...p, name: gamingStatusFullPlayerName(hass.states[p.id].attributes.friendly_name || p.id) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 // Resolves a "Selected Entities" config string into real entity IDs. Each
@@ -6212,11 +6224,23 @@ class GamingStatusGameManagementCard extends HTMLElement {
 
   // rename_game/delete_game take a plain player NAME (they slugify it
   // themselves to find the matching entities), not an entity id, so resolve
-  // the already-cleaned name gamingStatusGetPlayerEntities computed for us.
+  // the full name gamingStatusGetOwnPlayerEntities found, as the picker shows.
   _resolvePlayerName(playerId) {
     const players = gamingStatusGetOwnPlayerEntities(this._hass);
     const match = players.find(p => p.id === playerId);
     return match ? match.name : "";
+  }
+
+  // Makes one change to the history. Until it's done, _busy says which kind
+  // and every button is off, so a second tap can't make it twice.
+  async _change(kind, request) {
+    this._busy = kind;
+    try {
+      this.render();
+      await request();
+    } finally {
+      this._busy = "";
+    }
   }
 
   _setStatus(text, type) {
@@ -6252,57 +6276,67 @@ class GamingStatusGameManagementCard extends HTMLElement {
             <button class="gm-confirm-yes">Yes</button>
           </div>
         </div>`;
+      const opener = this.shadowRoot.activeElement;
       this.shadowRoot.appendChild(overlay);
       const finish = (result) => {
         overlay.remove();
+        if (opener && opener.isConnected) opener.focus();
         resolve(result);
       };
       overlay.querySelector(".gm-confirm-yes").addEventListener("click", () => finish(true));
       overlay.querySelector(".gm-confirm-cancel").addEventListener("click", () => finish(false));
       overlay.addEventListener("click", (ev) => { if (ev.target === overlay) finish(false); });
+      // Not on the button behind it, where Enter would ask again.
+      overlay.querySelector(".gm-confirm-cancel").focus();
     });
   }
 
   async _handleRename() {
     const player = this._resolvePlayerName(this._selectedPlayerId);
+    const game = this._selectedGame;
     const newName = (this._newName || "").trim();
-    if (!player || !this._selectedGame || !newName) return;
+    if (this._busy || !player || !game || !newName) return;
     try {
-      await this._hass.callService("gaming_status", "rename_game", {
+      await this._change("rename", () => this._hass.callService("gaming_status", "rename_game", {
         player,
         ...(this._selectedPlatform ? { platform: this._selectedPlatform } : {}),
-        old_name: this._selectedGame,
+        old_name: game,
         new_name: newName,
-      });
-      this._setStatus(`Renamed <strong>${gamingStatusEscapeHTML(this._selectedGame)}</strong> to <strong>${gamingStatusEscapeHTML(newName)}</strong>.`, "success");
+      }));
+      this._setStatus(`Renamed <strong>${gamingStatusEscapeHTML(game)}</strong> to <strong>${gamingStatusEscapeHTML(newName)}</strong>.`, "success");
       this._selectedGame = "";
       this._newName = "";
       this._refreshAfterAction();
     } catch (err) {
       this._setStatus(`Rename failed: ${gamingStatusEscapeHTML(String(err?.message || err))}`, "error");
+      this.render();
     }
   }
 
   async _handleDelete() {
     const player = this._resolvePlayerName(this._selectedPlayerId);
-    if (!player || !this._selectedGame) return;
-    const platformLabel = this._selectedPlatform ? (GAMING_STATUS_PLATFORM_LABELS[this._selectedPlatform] || this._selectedPlatform) : "All Platforms";
+    // What the question names is what's deleted, even if the sensors change
+    // the selection before it's answered.
+    const game = this._selectedGame, platform = this._selectedPlatform;
+    if (this._busy || !player || !game) return;
+    const platformLabel = platform ? (GAMING_STATUS_PLATFORM_LABELS[platform] || platform) : "All Platforms";
     const confirmed = await this._showConfirm("Are you sure you want to completely delete this game?", [
       `Profile: ${player}`,
-      `Game: ${this._selectedGame} (${platformLabel})`,
+      `Game: ${game} (${platformLabel})`,
     ]);
-    if (!confirmed) return;
+    if (!confirmed || this._busy) return;
     try {
-      await this._hass.callService("gaming_status", "delete_game", {
+      await this._change("delete", () => this._hass.callService("gaming_status", "delete_game", {
         player,
-        ...(this._selectedPlatform ? { platform: this._selectedPlatform } : {}),
-        game: this._selectedGame,
-      });
-      this._setStatus(`Deleted all history for <strong>${gamingStatusEscapeHTML(this._selectedGame)}</strong>.`, "success");
+        ...(platform ? { platform } : {}),
+        game,
+      }));
+      this._setStatus(`Deleted all history for <strong>${gamingStatusEscapeHTML(game)}</strong>.`, "success");
       this._selectedGame = "";
       this._refreshAfterAction();
     } catch (err) {
       this._setStatus(`Delete failed: ${gamingStatusEscapeHTML(String(err?.message || err))}`, "error");
+      this.render();
     }
   }
 
@@ -6310,7 +6344,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
     const player = this._resolvePlayerName(this._selectedPlayerId);
     const game = this._selectedGame;
     const sessions = this._sessionChoices().sessions.filter(s => this._chosen.has(this._sessionId(s)));
-    if (!player || !game || !sessions.length) return;
+    if (this._busy || !player || !game || !sessions.length) return;
     const several = !!this._saved?.games;
     const count = sessions.length;
     const listed = count > 6 ? sessions.slice(0, 5) : sessions;
@@ -6323,31 +6357,30 @@ class GamingStatusGameManagementCard extends HTMLElement {
         ...listed.map(s => this._describeSession(s)),
         ...(count > listed.length ? [`and ${count - listed.length} more`] : []),
       ]);
-    if (!confirmed) return;
+    if (!confirmed || this._busy) return;
     // One request for each platform, so a session that another platform
     // recorded at the same moment isn't touched.
     const platforms = new Map();
     for (const s of sessions) platforms.set(s.platform, [...(platforms.get(s.platform) || []), s.start_time]);
     const problems = [];
-    this._busy = true;
-    this.render();
-    for (const [platform, startTimes] of platforms) {
-      try {
-        await this._hass.callService("gaming_status", "delete_session", {
-          player,
-          ...(platform ? { platform } : {}),
-          game,
-          start_time: several ? startTimes : startTimes[0],
-        });
-        // They're gone, so they aren't offered while the list is asked for again.
-        if (this._sessions?.list) {
-          this._sessions.list = this._sessions.list.filter(s => s.platform !== platform || !startTimes.includes(s.start_time));
+    await this._change("sessions", async () => {
+      for (const [platform, startTimes] of platforms) {
+        try {
+          await this._hass.callService("gaming_status", "delete_session", {
+            player,
+            ...(platform ? { platform } : {}),
+            game,
+            start_time: several ? startTimes : startTimes[0],
+          });
+          // They're gone, so they aren't offered while the list is asked for again.
+          if (this._sessions?.list) {
+            this._sessions.list = this._sessions.list.filter(s => s.platform !== platform || !startTimes.includes(s.start_time));
+          }
+        } catch (err) {
+          problems.push(String(err?.message || err));
         }
-      } catch (err) {
-        problems.push(String(err?.message || err));
       }
-    }
-    this._busy = false;
+    });
     const name = `<strong>${gamingStatusEscapeHTML(game)}</strong>`;
     if (problems.length) {
       this._setStatus(`${count === 1 ? "Delete session failed" : "Not every session was deleted"}: ${gamingStatusEscapeHTML(problems.join(" "))}`, "error");
@@ -6363,20 +6396,20 @@ class GamingStatusGameManagementCard extends HTMLElement {
     const game = (this._addGame || "").trim();
     const startISO = gamingStatusLocalDateTimeToISO(this._addStartTime);
     const endISO = gamingStatusLocalDateTimeToISO(this._addEndTime);
-    if (!player || !this._selectedPlatform || !game || !startISO || !endISO) return;
+    if (this._busy || !player || !this._selectedPlatform || !game || !startISO || !endISO) return;
     const now = new Date();
     if (new Date(startISO) > now || new Date(endISO) > now) {
       this._setStatus("Start/end time cannot be in the future.", "error");
       return;
     }
     try {
-      await this._hass.callService("gaming_status", "add_session", {
+      await this._change("add", () => this._hass.callService("gaming_status", "add_session", {
         player,
         platform: this._selectedPlatform,
         game,
         start_time: startISO,
         end_time: endISO,
-      });
+      }));
       this._setStatus(`Added a session of <strong>${gamingStatusEscapeHTML(game)}</strong>.`, "success");
       this._addGame = "";
       this._addStartTime = "";
@@ -6384,6 +6417,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
       this._refreshAfterAction();
     } catch (err) {
       this._setStatus(`Add session failed: ${gamingStatusEscapeHTML(String(err?.message || err))}`, "error");
+      this.render();
     }
   }
 
@@ -6391,23 +6425,25 @@ class GamingStatusGameManagementCard extends HTMLElement {
     const fromPlayer = this._resolvePlayerName(this._selectedPlayerId);
     const toPlayer = this._resolvePlayerName(this._reassignToPlayerId);
     const session = this._sessionChoices().sessions.find(s => this._chosen.has(this._sessionId(s)));
-    if (!fromPlayer || !this._selectedGame || !session || !toPlayer || !this._reassignToPlatform) return;
+    const game = this._selectedGame;
+    if (this._busy || !fromPlayer || !game || !session || !toPlayer || !this._reassignToPlatform) return;
     try {
-      await this._hass.callService("gaming_status", "reassign_session", {
+      await this._change("reassign", () => this._hass.callService("gaming_status", "reassign_session", {
         from_player: fromPlayer,
         ...(session.platform ? { from_platform: session.platform } : {}),
-        game: this._selectedGame,
+        game,
         start_time: session.start_time,
         to_player: toPlayer,
         to_platform: this._reassignToPlatform,
-      });
-      this._setStatus(`Reassigned that session of <strong>${gamingStatusEscapeHTML(this._selectedGame)}</strong> to <strong>${gamingStatusEscapeHTML(toPlayer)}</strong>.`, "success");
+      }));
+      this._setStatus(`Reassigned that session of <strong>${gamingStatusEscapeHTML(game)}</strong> to <strong>${gamingStatusEscapeHTML(toPlayer)}</strong>.`, "success");
       this._chosen = new Set();
       this._reassignToPlayerId = "";
       this._reassignToPlatform = "";
       this._refreshAfterAction();
     } catch (err) {
       this._setStatus(`Reassign failed: ${gamingStatusEscapeHTML(String(err?.message || err))}`, "error");
+      this.render();
     }
   }
 
@@ -6578,8 +6614,8 @@ class GamingStatusGameManagementCard extends HTMLElement {
     // whatever casing already exists, or renames cleanly if not). Blocking
     // on case-insensitive equality would reject exactly that legitimate use
     // case, only a truly identical no-op rename should be disabled.
-    const renameEnabled = !!(this._selectedGame && newNameTrimmed && newNameTrimmed !== this._selectedGame);
-    const deleteEnabled = !!this._selectedGame;
+    const renameEnabled = !this._busy && !!(this._selectedGame && newNameTrimmed && newNameTrimmed !== this._selectedGame);
+    const deleteEnabled = !this._busy && !!this._selectedGame;
 
     const { sessions, months, message } = this._sessionChoices();
     // Only what's listed can be chosen, so nothing out of sight is changed.
@@ -6653,7 +6689,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
       .filter(key => this._hass.states[this._reassignToPlayerId.replace(/_master$/, `_${key}`)])
       .map(key => `<option value="${key}" ${this._reassignToPlatform === key ? "selected" : ""}>${GAMING_STATUS_PLATFORM_LABELS[key]}</option>`)
       .join("");
-    const reassignEnabled = !!(this._chosen.size && this._reassignToPlayerId && this._reassignToPlatform);
+    const reassignEnabled = !this._busy && !!(this._chosen.size && this._reassignToPlayerId && this._reassignToPlatform);
 
     const reassignHTML = (this._selectedAction !== "reassign" || !this._selectedGame || (!sessions.length && !message)) ? "" : !sessions.length ? `<hr>${messageHTML}` : `
       <hr>
@@ -6688,7 +6724,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
     const addFutureError = !!((addStartDate && !isNaN(addStartDate.getTime()) && addStartDate > addNow) || (addEndDate && !isNaN(addEndDate.getTime()) && addEndDate > addNow));
     const addDurationValid = !!(addStartDate && addEndDate && !isNaN(addStartDate.getTime()) && !isNaN(addEndDate.getTime()) && addEndDate > addStartDate && !addFutureError);
     const addDurationText = addDurationValid ? this._formatDuration((addEndDate - addStartDate) / 1000) : "";
-    const addSessionEnabled = !!(this._selectedPlayerId && this._selectedPlatform && (this._addGame || "").trim() && addDurationValid);
+    const addSessionEnabled = !this._busy && !!(this._selectedPlayerId && this._selectedPlatform && (this._addGame || "").trim() && addDurationValid);
 
     const addSessionHTML = (this._selectedAction !== "add" || !this._selectedPlayerId || !this._selectedPlatform) ? "" : `
       <hr>
@@ -6818,7 +6854,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
         // computation in render() for why a case-only fix (e.g. "Skull And
         // Bones" -> "Skull and Bones") must be allowed through, not just an
         // identical no-op rename.
-        const enabled = !!(this._selectedGame && trimmed && trimmed !== this._selectedGame);
+        const enabled = !this._busy && !!(this._selectedGame && trimmed && trimmed !== this._selectedGame);
         this.shadowRoot.getElementById("gm-rename-btn").disabled = !enabled;
       });
     }
@@ -6839,14 +6875,14 @@ class GamingStatusGameManagementCard extends HTMLElement {
       const count = this._chosen.size;
       if (deleteSessionBtn) {
         deleteSessionBtn.disabled = !count || !!this._busy;
-        deleteSessionBtn.textContent = this._busy ? "Deleting…" : count > 1 ? `Delete ${count} Sessions` : "Delete Session";
+        deleteSessionBtn.textContent = this._busy === "sessions" ? "Deleting…" : count > 1 ? `Delete ${count} Sessions` : "Delete Session";
       }
       if (selectAll) {
         selectAll.checked = count === sessions.length;
         selectAll.indeterminate = count > 0 && count < sessions.length;
       }
       const reassignBtn = this.shadowRoot.getElementById("gm-reassign-btn");
-      if (reassignBtn) reassignBtn.disabled = !(count && this._reassignToPlayerId && this._reassignToPlatform);
+      if (reassignBtn) reassignBtn.disabled = !!this._busy || !(count && this._reassignToPlayerId && this._reassignToPlatform);
     };
     showChosen();
     const sessionSelect = this.shadowRoot.getElementById("gm-session");
@@ -6883,7 +6919,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
       reassignPlatformSelect.addEventListener("change", (ev) => {
         this._reassignToPlatform = ev.target.value;
         const reassignBtn = this.shadowRoot.getElementById("gm-reassign-btn");
-        if (reassignBtn) reassignBtn.disabled = !(this._chosen.size && this._reassignToPlayerId && this._reassignToPlatform);
+        if (reassignBtn) reassignBtn.disabled = !!this._busy || !(this._chosen.size && this._reassignToPlayerId && this._reassignToPlatform);
       });
     }
     const reassignBtn = this.shadowRoot.getElementById("gm-reassign-btn");
@@ -6900,7 +6936,7 @@ class GamingStatusGameManagementCard extends HTMLElement {
       const durationValid = !!(s && e && !isNaN(s.getTime()) && !isNaN(e.getTime()) && e > s);
       const durationEl = this.shadowRoot.getElementById("gm-add-duration");
       if (durationEl) durationEl.textContent = durationValid ? `Duration: ${this._formatDuration((e - s) / 1000)}` : "";
-      addSessionBtn.disabled = !(this._selectedPlayerId && this._selectedPlatform && (this._addGame || "").trim() && durationValid);
+      addSessionBtn.disabled = !!this._busy || !(this._selectedPlayerId && this._selectedPlatform && (this._addGame || "").trim() && durationValid);
     };
     if (addGameInput) {
       addGameInput.addEventListener("input", (ev) => {

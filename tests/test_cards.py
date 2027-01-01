@@ -451,6 +451,168 @@ def test_an_older_integration_lists_recent_sessions(page):
     ]
 
 
+# Two players whose names differ only by a platform's name, and one whose
+# sensor was renamed in Home Assistant.
+FAMILY = """() => {
+  const day = gamingStatusTodayKey(hass);
+  window.member = (id, friendly_name, extra) => {
+    for (const platform of ["master", "xbox", "steam"]) {
+      setState(`sensor.gaming_status_${id}_${platform}`,
+        { friendly_name, secondary: "", recent_sessions: [], ...extra });
+    }
+  };
+  const played = { play_history: { [day]: { Hades: 3600, Celeste: 60 } } };
+  member("dad", "Dad Gaming Status", played);
+  member("dad_pc", "Dad PC Gaming Status Master", { ...played, recent_sessions: [
+    { game: "Hades", platform: "Xbox", platform_key: "xbox", date: day,
+      start_time: "2026-12-01T18:00:00+00:00", duration_seconds: 3600 }] });
+  member("zoe", "Zoe Xbox", {});
+  // Holds each change until it's let through, or refused.
+  window.sent = [];
+  hass.callService = (domain, action, data) => new Promise((resolve, reject) => {
+    sent.push([action, data]);
+    window.allow = resolve;
+    window.refuse = () => reject(new Error("Not today"));
+  });
+  window.card = addCard("gaming-status-game-management-card", {});
+}"""
+
+
+@pytest.fixture
+def family(page):
+    page.evaluate(FAMILY)
+    page.locator("#gm-player").select_option("sensor.gaming_status_dad_pc_master")
+    return page
+
+
+def test_a_player_named_after_a_platform_is_their_own_player(family):
+    assert texts(family, "#gm-player option") == ["Dad", "Dad PC", "Zoe"]
+    family.locator("#gm-game").select_option("Hades")
+    family.locator("#gm-new-name").fill("Hades II")
+    family.locator("#gm-rename-btn").click()
+    family.evaluate("allow()")
+    family.locator("#gm-action").select_option("delete")
+    family.locator("#gm-game").select_option("Hades")
+    family.locator("#gm-delete-btn").click()
+    assert texts(family, ".gm-confirm-line")[0] == "Profile: Dad PC"
+    family.locator(".gm-confirm-yes").click()
+    family.evaluate("allow()")
+    assert family.evaluate("sent.map(([action, data]) => [action, data.player])") == [
+        ["rename_game", "Dad PC"],
+        ["delete_game", "Dad PC"],
+    ]
+    # Everyone else is called what they were.
+    names = family.evaluate("Object.keys(hass.states).map((id) => card._resolvePlayerName(id))")
+    assert sorted(set(names)) == ["", "Dad", "Dad PC", "Zoe"]
+
+
+def test_a_session_is_reassigned_to_the_right_player(family):
+    family.locator("#gm-action").select_option("reassign")
+    family.locator("#gm-player").select_option("sensor.gaming_status_dad_pc_master")
+    family.locator("#gm-game").select_option("Hades")
+    family.locator("#gm-session").select_option(index=1)
+    family.locator("#gm-reassign-player").select_option("sensor.gaming_status_dad_master")
+    family.locator("#gm-reassign-platform").select_option("steam")
+    family.locator("#gm-reassign-btn").dblclick(force=True)
+    [[action, data]] = family.evaluate("sent")
+    assert (action, data["from_player"], data["to_player"]) == (
+        "reassign_session",
+        "Dad PC",
+        "Dad",
+    )
+
+
+def add_session(page):
+    page.locator("#gm-action").select_option("add")
+    page.locator("#gm-platform").select_option("xbox")
+    page.locator("#gm-add-game").fill("Tunic")
+    page.locator("#gm-add-start").fill("2025-12-01T18:00")
+    page.locator("#gm-add-end").fill("2025-12-01T19:00")
+
+
+def test_two_taps_add_one_session(family):
+    add_session(family)
+    button = family.locator("#gm-add-session-btn")
+    button.click()
+    assert button.is_disabled()
+    # Neither typing nor a second tap can send it again meanwhile.
+    family.locator("#gm-add-game").fill("Tunic!")
+    assert button.is_disabled()
+    family.evaluate("card._handleAddSession()")
+    assert family.evaluate("sent.map(([action, data]) => [action, data.player])") == [
+        ["add_session", "Dad PC"]
+    ]
+    family.evaluate("allow()")
+    family.evaluate("settle()")
+    assert "Added a session of Tunic." in texts(family, "#gm-status")
+    add_session(family)
+    button.click()
+    assert family.evaluate("sent.length") == 2
+
+
+def test_a_refused_change_can_be_tried_again(family):
+    add_session(family)
+    button = family.locator("#gm-add-session-btn")
+    button.click()
+    family.evaluate("refuse()")
+    family.evaluate("settle()")
+    assert texts(family, "#gm-status") == ["Add session failed: Not today"]
+    assert family.locator("#gm-add-game").input_value() == "Tunic"
+    assert button.is_enabled()
+    button.click()
+    assert family.evaluate("sent.length") == 2
+
+
+@pytest.mark.parametrize("name", ["rename", "delete"])
+def test_every_change_is_sent_once(family, name):
+    family.locator("#gm-action").select_option(name)
+    family.locator("#gm-game").select_option("Hades")
+    if name == "rename":
+        family.locator("#gm-new-name").fill("Hades II")
+    button = family.locator(f"#gm-{name}-btn")
+    button.click()
+    if name == "delete":
+        family.locator(".gm-confirm-yes").click()
+        family.evaluate("settle()")
+    assert button.is_disabled()
+    family.evaluate("(n) => { card[n](); }", f"_handle{name.capitalize()}")
+    assert family.locator(".gm-confirm-box").count() == 0
+    assert family.evaluate("sent.length") == 1
+    family.evaluate("refuse()")
+    family.evaluate("settle()")
+    assert button.is_enabled()
+
+
+def test_the_game_in_the_question_is_the_one_deleted(family):
+    family.locator("#gm-action").select_option("delete")
+    family.locator("#gm-game").select_option("Hades")
+    family.locator("#gm-delete-btn").click()
+    assert texts(family, ".gm-confirm-line")[1] == "Game: Hades (All Platforms)"
+    # The sensors change while the question is open, and drop the selection.
+    family.evaluate(
+        """() => {
+          card.shadowRoot.activeElement?.blur();
+          member("dad_pc", "Dad PC Gaming Status Master", { play_history: {} });
+          card.hass = hass;
+        }"""
+    )
+    assert family.evaluate("card._selectedGame") == ""
+    family.locator(".gm-confirm-yes").click()
+    assert family.evaluate("sent") == [["delete_game", {"player": "Dad PC", "game": "Hades"}]]
+
+
+def test_enter_cancels_a_question(family):
+    family.locator("#gm-action").select_option("delete")
+    family.locator("#gm-game").select_option("Hades")
+    family.locator("#gm-delete-btn").focus()
+    family.keyboard.press("Enter")
+    assert family.evaluate("card.shadowRoot.activeElement.className") == "gm-confirm-cancel"
+    family.keyboard.press("Enter")
+    assert family.locator(".gm-confirm-box").count() == 0
+    assert family.evaluate("sent") == []
+    assert family.evaluate("card.shadowRoot.activeElement.id") == "gm-delete-btn"
+
+
 def test_friends_players_cant_be_managed(page):
     page.evaluate(
         """() => {
