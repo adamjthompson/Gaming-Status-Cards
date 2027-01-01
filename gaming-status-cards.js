@@ -387,24 +387,35 @@ function gamingStatusCardHistory(card, range, entityIds) {
   if (store.loading) return store;
   if (age >= ttl) {
     store.loading = true;
+    clearTimeout(store.timer);
+    store.timer = null;
     const settle = (result) => {
       store.loading = false;
       store.at = Date.now();
       store.error = result.error;
       if (result.data) store.data = result.data;
+      store.answered = !result.error;
       refresh();
+      store.answered = false;
     };
     gamingStatusRequestHistory(card._hass, range, rolling, back, entityIds, !!card._daily, gamingStatusShowsAchievements(card.config)).then(
       data => settle({ data }), error => settle({ error: error || {} }));
-  } else if (!store.timer) {
+  } else {
     // Something changed since the answer, such as a session ending. Ask
     // again once it's old enough, even if nothing else changes by then.
+    // Right after an answer nothing has, so that can wait longer: only a
+    // change to the saved history alone needs it.
+    const slow = card._hass.readOnly ? 60000 : card._daily ? 900000 : 300000;
+    const due = store.at + (store.answered ? Math.max(ttl, slow) : ttl);
+    if (store.timer && due >= store.due) return store;
+    clearTimeout(store.timer);
+    store.due = due;
     store.timer = setTimeout(() => {
       store.timer = null;
       if (card.isConnected) refresh();
       // Its view is closed, so it asks again when that's next opened.
       else card._lastHash = null;
-    }, ttl - age);
+    }, due - Date.now());
   }
   return store;
 }
@@ -802,6 +813,93 @@ function gamingStatusCssUrl(url) {
     (c) => `\\${c.charCodeAt(0).toString(16)} `
   );
   return `url("${escaped}")`;
+}
+
+// ====================================================================
+// SHARED: SLIDESHOW
+// ====================================================================
+
+// Shows slides stacked in the same place one after another, each fading in
+// over the one before, and then the first again. The browser only has work to
+// do while one fades in: a CSS animation that also swaps their z-index keeps
+// it busy the whole time, even between changes.
+//
+// The slide to show depends only on the time since start(), so a page that was
+// in the background shows the right one when it's looked at again. onShow is
+// given the place of each slide as its turn starts.
+class GamingStatusSlides {
+  constructor(slides, slideSecs, fadeSecs, onShow) {
+    this._slides = slides;
+    this._slideMs = slideSecs * 1000;
+    this._fadeMs = Math.min(fadeSecs, slideSecs) * 1000;
+    this._onShow = onShow;
+    this._onVisible = () => { if (!document.hidden) this._next(); };
+  }
+
+  // Starts from the first slide.
+  start() {
+    this.stop();
+    for (const slide of this._slides) slide.style.opacity = "0";
+    this._turn = -1;
+    this._began = performance.now();
+    this._next();
+  }
+
+  stop() {
+    clearTimeout(this._timer);
+    document.removeEventListener("visibilitychange", this._onVisible);
+    if (this._fade) this._fade.cancel();
+    this._fade = null;
+  }
+
+  _next() {
+    document.removeEventListener("visibilitychange", this._onVisible);
+    const elapsed = performance.now() - this._began;
+    const turn = Math.floor(elapsed / this._slideMs);
+    const into = elapsed - turn * this._slideMs;
+    if (turn !== this._turn) {
+      this._turn = turn;
+      this._show(turn, into);
+    }
+    if (document.hidden) {
+      document.addEventListener("visibilitychange", this._onVisible);
+      return;
+    }
+    // A longer delay than setTimeout can hold would run at once.
+    this._timer = setTimeout(() => this._next(), Math.min(Math.ceil(this._slideMs - into), 2 ** 31 - 1));
+  }
+
+  _show(turn, into) {
+    const index = turn % this._slides.length;
+    if (this._onShow) this._onShow(index);
+    const slide = this._slides[index];
+    // Nothing comes before the very first slide.
+    const before = turn ? this._slides[(turn - 1) % this._slides.length] : null;
+    if (this._fade) this._fade.cancel();
+    this._fade = null;
+    const fading = into < this._fadeMs;
+    for (const other of this._slides) {
+      if (other === slide) continue;
+      other.style.zIndex = "1";
+      // The one before stays whole underneath until the fade is over.
+      other.style.opacity = other === before && fading ? "1" : "0";
+    }
+    slide.style.zIndex = "2";
+    slide.style.opacity = "1";
+    if (!fading) return;
+    this._fade = slide.animate([{ opacity: 0 }, { opacity: 1 }], { duration: this._fadeMs, easing: "ease" });
+    this._fade.currentTime = into;
+    this._fade.onfinish = () => { if (before) before.style.opacity = "0"; };
+  }
+}
+
+// Replaces a card's slideshow, or only ends it if there are no slides. Like a
+// CSS animation, it runs while the card is on the page, and starts over when
+// the card is put back (see the cards' connectedCallback).
+function gamingStatusSetSlides(card, slides, ...options) {
+  if (card._slides) card._slides.stop();
+  card._slides = slides ? new GamingStatusSlides(slides, ...options) : null;
+  if (card._slides && card.isConnected) card._slides.start();
 }
 
 // ====================================================================
@@ -2185,6 +2283,14 @@ class GamingSlideshowCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
   }
 
+  connectedCallback() {
+    if (this._slides) this._slides.start();
+  }
+
+  disconnectedCallback() {
+    if (this._slides) this._slides.stop();
+  }
+
   static getConfigElement() {
     return document.createElement("gaming-slideshow-card-editor");
   }
@@ -2278,7 +2384,7 @@ class GamingSlideshowCard extends HTMLElement {
     // Assistant. Deliberately NOT a replacement for the output hash
     // below -- a relevant entity's last_updated can tick without the
     // actual displayed content changing, and that check is what avoids
-    // resetting the CSS crossfade animation in that case.
+    // starting the slideshow over in that case.
     const cheapFingerprint =
       JSON.stringify(this.config) +
       "|" +
@@ -2288,7 +2394,7 @@ class GamingSlideshowCard extends HTMLElement {
 
     const processedData = this.processData(rawEntities);
 
-    // Hash the actual visual output to prevent animation resets when timestamps tick
+    // Hash the actual visual output, so the slideshow doesn't start over when timestamps tick
     const dataHash = JSON.stringify(processedData);
     if (this._lastHash === dataHash) return;
     this._lastHash = dataHash;
@@ -2411,6 +2517,7 @@ class GamingSlideshowCard extends HTMLElement {
   }
 
   render(data) {
+    gamingStatusSetSlides(this, null);
     const activeAspectRatio = this.getEffectiveAspectRatio();
 
     if (data.length === 0) {
@@ -2490,26 +2597,10 @@ class GamingSlideshowCard extends HTMLElement {
     }
 
     // Saved configs can hold a blank, zero or negative value (the editor
-    // used to save a cleared field as NaN), which made the keyframe
-    // percentages NaN/Infinity and broke the animation: fall back to the
-    // defaults (5s per slide, 1s fade). An explicit 0s fade is kept.
+    // used to save a cleared field as NaN): fall back to the defaults (5s per
+    // slide, 1s fade). An explicit 0s fade is kept.
     const slideSecs = parseFloat(this.config.time_per_slide);
     const fadeSecs = parseFloat(this.config.transition_time);
-    const t_slide = slideSecs > 0 ? slideSecs : 5;
-    const t_trans = fadeSecs >= 0 ? fadeSecs : 1;
-    const loop_duration = data.length * t_slide;
-    
-    // Advanced Crossfade Math with Z-Index Swapping to fix the loop wrap "pop"
-    const a = (t_trans / loop_duration) * 100;
-    const b = (t_slide / loop_duration) * 100;
-    const b_drop = Math.min(b + 0.001, 99.8);
-    const c = Math.min(Math.max(((t_slide + t_trans) / loop_duration) * 100, b_drop + 0.001), 99.9);
-    const c_hide = Math.min(c + 0.001, 100);
-
-    const item_ids = data
-      .map((g) => g.name.replace(/[^a-zA-Z0-9]/g, ""))
-      .join("");
-    const anim_name = `anim_${item_ids}`;
 
     // Eliminate first-load flash by setting the first slide as the static container background
     this.content.style.backgroundImage = gamingStatusCssUrl(data[0].art);
@@ -2517,28 +2608,13 @@ class GamingSlideshowCard extends HTMLElement {
     this.content.style.backgroundPosition = "center";
     this.content.style.backgroundRepeat = bgRepeat;
 
-    let html = `<style>
-      @keyframes ${anim_name} {
-        0% { opacity: 0; z-index: 2; }
-        ${a}% { opacity: 1; z-index: 2; }
-        ${b}% { opacity: 1; z-index: 2; }
-        ${b_drop}% { opacity: 1; z-index: 1; }
-        ${c}% { opacity: 1; z-index: 1; }
-        ${c_hide}% { opacity: 0; z-index: 1; }
-        100% { opacity: 0; z-index: 1; }
-      }
-    </style>`;
-
-    data.forEach((g, index) => {
-      const delay = index * t_slide;
-      html += `
-        <div style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; z-index: 1; animation: ${anim_name} ${loop_duration}s infinite; animation-delay: ${delay}s;">
+    this.content.innerHTML = data.map((g) => `
+        <div class="slide" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; z-index: 1;">
           <div style="width: 100%; height: 100%; background-image: ${gamingStatusEscapeHTML(gamingStatusCssUrl(g.art))}; background-size: ${bgSize}; background-repeat: ${bgRepeat}; background-position: center;"></div>
           ${getAvatarHtml(g.players)}
-        </div>`;
-    });
-
-    this.content.innerHTML = html;
+        </div>`).join("");
+    gamingStatusSetSlides(this, [...this.content.querySelectorAll(".slide")],
+      slideSecs > 0 ? slideSecs : 5, fadeSecs >= 0 ? fadeSecs : 1);
   }
   getCardSize() {
     return 4;
@@ -7389,6 +7465,14 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
   }
 
+  connectedCallback() {
+    if (this._slides) this._slides.start();
+  }
+
+  disconnectedCallback() {
+    if (this._slides) this._slides.stop();
+  }
+
   static getConfigElement() {
     return document.createElement("gaming-status-completion-tracker-editor");
   }
@@ -7455,7 +7539,7 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
       display_mode: displayMode,
       grid_columns: [1, 2, 3, 4].includes(parseInt(config.grid_columns)) ? parseInt(config.grid_columns) : 3,
       grid_max_rows: config.grid_max_rows !== undefined ? Math.max(1, parseInt(config.grid_max_rows) || 3) : 3,
-      // Positive only: a negative value broke the slideshow's keyframes.
+      // Positive only: the slideshow can't use a negative value.
       time_per_slide: parseFloat(config.time_per_slide) > 0 ? parseFloat(config.time_per_slide) : 5,
       transition_time: config.transition_time !== undefined ? Math.max(0, parseFloat(config.transition_time) || 1) : 1,
       artwork_mode: artworkMode,
@@ -7662,6 +7746,7 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
   }
 
   render(games) {
+    gamingStatusSetSlides(this, null);
     this._ensureShell();
     this._titleEl.textContent = this.config.title || "";
     this._titleEl.style.display = this.config.title ? "block" : "none";
@@ -7738,12 +7823,10 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
     });
   }
 
-  // Reuses GamingSlideshowCard's exact crossfade math/keyframe technique
-  // (opacity/z-index swap timed by animation-delay per slide), fed with the
-  // filtered game list instead of "currently active" entities. No text at
-  // all here (title/platform) -- a hover tooltip can't distinguish
-  // individual slides in this stacked, pure-CSS-animation layout; artwork
-  // only.
+  // The same slideshow as GamingSlideshowCard, fed with the filtered game
+  // list instead of "currently active" entities. No text at all here
+  // (title/platform) -- a hover tooltip can't distinguish individual slides
+  // in this stacked layout; artwork only.
   _renderSlideshow(games) {
     const escapeHTML = gamingStatusEscapeHTML;
     const isCover = this.config.artwork_mode === "cover";
@@ -7765,37 +7848,18 @@ class GamingStatusCompletionTrackerCard extends HTMLElement {
       return;
     }
 
-    const t_slide = this.config.time_per_slide;
-    const t_trans = this.config.transition_time;
-    const loop_duration = games.length * t_slide;
-    const a = (t_trans / loop_duration) * 100;
-    const b = (t_slide / loop_duration) * 100;
-    const b_drop = Math.min(b + 0.001, 99.8);
-    const c = Math.min(Math.max(((t_slide + t_trans) / loop_duration) * 100, b_drop + 0.001), 99.9);
-    const c_hide = Math.min(c + 0.001, 100);
-    const anim_name = `ct_anim_${games.length}_${Math.round(loop_duration)}`;
-
-    let html = `<style>
-      @keyframes ${anim_name} {
-        0% { opacity: 0; z-index: 2; }
-        ${a}% { opacity: 1; z-index: 2; }
-        ${b}% { opacity: 1; z-index: 2; }
-        ${b_drop}% { opacity: 1; z-index: 1; }
-        ${c}% { opacity: 1; z-index: 1; }
-        ${c_hide}% { opacity: 0; z-index: 1; }
-        100% { opacity: 0; z-index: 1; }
+    this._bodyEl.innerHTML = `
+      <div class="ct-slideshow" style="${containerStyle} background-image: ${escapeHTML(gamingStatusCssUrl(games[0].art))};">${'<div class="ct-slide"></div>'.repeat(games.length)}</div>`;
+    const slides = [...this._bodyEl.querySelectorAll(".ct-slide")];
+    // There can be 50 slides, so a slide's artwork is loaded two turns before
+    // it's shown instead of all of it at once.
+    const load = (index) => {
+      for (let i = index; i <= index + 2; i++) {
+        const slide = slides[i % slides.length];
+        if (!slide.style.backgroundImage) slide.style.backgroundImage = gamingStatusCssUrl(games[i % slides.length].art);
       }
-    </style>
-    <div class="ct-slideshow" style="${containerStyle} background-image: ${escapeHTML(gamingStatusCssUrl(games[0].art))};">`;
-
-    games.forEach((g, index) => {
-      const delay = index * t_slide;
-      html += `
-        <div class="ct-slide" style="animation: ${anim_name} ${loop_duration}s infinite; animation-delay: ${delay}s; background-image: ${escapeHTML(gamingStatusCssUrl(g.art))};"></div>`;
-    });
-    html += `</div>`;
-
-    this._bodyEl.innerHTML = html;
+    };
+    gamingStatusSetSlides(this, slides, this.config.time_per_slide, this.config.transition_time, load);
   }
 
   // Same bar-row markup/CSS as GamingStatusLeaderboardCard's non-"longest"
@@ -10293,6 +10357,9 @@ class GamingStatusCalendarCard extends HTMLElement {
     const groupColors = new Map(groups.map(g => [g.name, gamingStatusEscapeHTML(g.color)]));
     const rowHeight = top + cell * 7 + rowGap;
     const pad = (n) => String(n).padStart(2, "0");
+    // One for the whole year: making one for each day is slow. Not kept for
+    // longer, because it holds on to the time zone it was made in.
+    const dayText = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
     const weekday = (n) => new Date(2023, 0, 1 + n).toLocaleDateString(undefined, { weekday: "short" });
 
     let svg = `<svg width="${width}" height="${(rowHeight * rows - rowGap).toFixed(1)}" style="display:block;overflow:visible;" role="grid" aria-label="${this._achievements ? "Achievements unlocked" : "Hours played"} each day">`;
@@ -10322,7 +10389,7 @@ class GamingStatusCalendarCard extends HTMLElement {
           const group = level < 0 ? "" : groupColors.has(day.group) ? day.group : "other";
           const fill = level < 0 ? `fill="${GAMING_STATUS_CALENDAR_EMPTY}"`
             : `style="fill:${groupColors.get(group) || color}" fill-opacity="${GAMING_STATUS_CALENDAR_OPACITY[level]}"`;
-          const text = `${this._dateText(key)}: ${day.seconds > 0 ? this._amount(day.seconds) : this._achievements ? "no achievements" : "nothing played"}`;
+          const text = `${dayText.format(new Date(y, m, d))}: ${day.seconds > 0 ? this._amount(day.seconds) : this._achievements ? "no achievements" : "nothing played"}`;
           svg += `<rect ${box} ${fill} data-day="${key}" data-group="${gamingStatusEscapeHTML(group)}" role="gridcell" tabindex="-1" aria-label="${gamingStatusEscapeHTML(text)}"/>`;
         }
       }

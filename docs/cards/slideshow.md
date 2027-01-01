@@ -1,6 +1,6 @@
 # Slideshow
 
-A dynamic, CSS-animated slideshow that cycles through the high-resolution cover art of currently active games and media.
+A dynamic slideshow that cycles through the high-resolution cover art of currently active games and media.
 
 ![Slideshow card showing hero artwork of a game being played, with the player's avatar in the corner](../images/slideshow.png)
 
